@@ -1,2 +1,4 @@
-openai-whisper
-pyannote.audio
+faster-whisper
+av<19
+pyannote.audio>=3.4,<4
+demucs==4.1.0

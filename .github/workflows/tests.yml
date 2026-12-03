@@ -1,0 +1,32 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tk and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb xauth
+      - name: Compile critical pipeline modules
+        run: python3 -m py_compile app.py standard_pipeline.py
+      - name: Run critical pipeline test suite
+        run: xvfb-run -a python3 -m unittest -q test_standard_pipeline.py
+      - name: Run UI queue smoke tests
+        run: xvfb-run -a python3 -m unittest -q test_app.SubtitleHelpersTests.test_folder_processing_uses_sorted_mp4s_and_standard_worker test_app.SubtitleHelpersTests.test_start_enables_two_workers_when_parallel_mode_selected
+      - name: Check shell scripts, preflights, and package bundle
+        run: |
+          bash -n install.sh setup-usb.sh launch-usb.sh package.sh
+          REELSUB_INSTALL_SKIP_DISTRO_CHECK=1 ./install.sh --preflight
+          ./setup-usb.sh --preflight
+          ./launch-usb.sh --preflight
+          ./package.sh
+          tar -tzf dist/ReelSubs-linux.tar.gz

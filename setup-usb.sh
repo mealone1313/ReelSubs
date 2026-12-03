@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+USB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PYTHON="${PYTHON:-python3}"
+
+preflight() {
+    [[ "$(uname -s)" == "Linux" ]] ||
+        fail "ReelSubs USB currently supports Linux only."
+    command -v "$PYTHON" >/dev/null 2>&1 ||
+        fail "Python 3 was not found. Install Python 3 and try again."
+    "$PYTHON" -c 'import tkinter' >/dev/null 2>&1 ||
+        fail "Python Tkinter is missing. Install python3-tkinter and try again."
+    command -v ffmpeg >/dev/null 2>&1 ||
+        fail "FFmpeg is missing. Install it with your Linux distribution's package manager."
+    [[ -f "$USB_DIR/requirements.txt" ]] ||
+        fail "Missing requirements file: $USB_DIR/requirements.txt"
+    [[ -f "$USB_DIR/requirements-whisperx.txt" ]] ||
+        fail "Missing requirements file: $USB_DIR/requirements-whisperx.txt"
+}
+
+if [[ "${1:-}" == "--preflight" ]]; then
+    preflight
+    printf 'USB setup preflight checks passed.\n'
+    exit 0
+fi
+
+preflight
+
+PYTHON_VERSION="$("$PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+VENV_DIR="$USB_DIR/venv-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)-py${PYTHON_VERSION}"
+
+mkdir -p "$USB_DIR/data/cache/huggingface" "$USB_DIR/data/cache/torch" \
+    "$USB_DIR/data/config" "$USB_DIR/data/input" "$USB_DIR/data/output" \
+    "$USB_DIR/data/tmp"
+
+if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+    "$PYTHON" -m venv "$VENV_DIR"
+    "$VENV_DIR/bin/python" -m pip install --upgrade pip setuptools wheel
+    "$VENV_DIR/bin/python" -m pip install torch torchaudio
+    "$VENV_DIR/bin/python" -m pip install -r "$USB_DIR/requirements.txt"
+fi
+
+if [[ ! -x "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/whisperx" ]]; then
+    "$PYTHON" -m venv "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}"
+    "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/python" -m pip install -r "$USB_DIR/requirements-whisperx.txt"
+fi
+
+printf 'Setup complete for Python %s.\nLaunch with:\n  "%s/launch-usb.sh"\n' \
+    "$PYTHON_VERSION" "$USB_DIR"

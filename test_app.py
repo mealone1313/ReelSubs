@@ -1,9 +1,60 @@
 import unittest
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import threading
+import wave
+from tempfile import TemporaryDirectory
+import tkinter as tk
+from tkinter import ttk
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, patch
 
-from app import build_srt, format_srt_time, speaker_for_segment
+from app import (
+    ReelSubsApp,
+    build_srt,
+    config_directory,
+    ensure_huggingface_hub_auth_compatibility,
+    ensure_pyannote_checkpoint_compatibility,
+    ensure_torchaudio_legacy_io,
+    check_ollama,
+    format_srt_time,
+    import_reference_entry,
+    is_model_access_accepted,
+    load_saved_token,
+    proofread_with_ollama,
+    pyannote_model_access_error,
+    reference_library_entries,
+    save_model_access_acceptance,
+    speaker_for_segment,
+    subtitle_output_paths,
+    structure_matches,
+    translate_with_ollama,
+    validate_srt,
+)
 
 
 class SubtitleHelpersTests(unittest.TestCase):
+    def test_application_sets_its_window_icon(self):
+        root = Mock()
+        icon = object()
+        with (
+            patch("app.tk.PhotoImage", return_value=icon) as photo_image,
+            patch("app.tk.StringVar"),
+            patch("app.tk.BooleanVar"),
+            patch("app.load_saved_token", return_value=""),
+            patch("app.is_model_access_accepted", return_value=False),
+            patch.object(ReelSubsApp, "_build_ui"),
+        ):
+            application = ReelSubsApp(root)
+
+        photo_image.assert_called_once_with(
+            file=Path(__file__).parent / "icons" / "reelsubs.png"
+        )
+        root.iconphoto.assert_called_once_with(True, icon)
+        self.assertIs(application.icon, icon)
+
     def test_format_srt_time_rounds_milliseconds(self):
         self.assertEqual(format_srt_time(3661.2346), "01:01:01,235")
 
@@ -20,6 +71,578 @@ class SubtitleHelpersTests(unittest.TestCase):
             result,
             "1\n00:00:01,000 --> 00:00:02,500\n[UNKNOWN] Hello there.\n",
         )
+
+    def test_build_srt_formats_numbered_speakers(self):
+        segments = [
+            {"start": 0.0, "end": 1.0, "text": "Hello."},
+            {"start": 1.0, "end": 2.0, "text": "Hi."},
+            {"start": 2.0, "end": 3.0, "text": "Goodbye."},
+        ]
+        turns = [
+            (0.0, 1.0, "SPEAKER_00"),
+            (1.0, 2.0, "SPEAKER_12"),
+            (2.0, 3.0, "CUSTOM"),
+        ]
+        self.assertEqual(
+            build_srt(segments, turns),
+            "1\n00:00:00,000 --> 00:00:01,000\n[Speaker 1] Hello.\n\n"
+            "2\n00:00:01,000 --> 00:00:02,000\n[Speaker 13] Hi.\n\n"
+            "3\n00:00:02,000 --> 00:00:03,000\n[CUSTOM] Goodbye.\n",
+        )
+
+    def test_validate_srt(self):
+        first = "1\n00:00:01,000 --> 00:00:02,000\nHello"
+        second = "2\n00:00:02,000 --> 00:00:03,000\nWorld"
+        cases = (
+            ("", False, "Subtitle file is empty."),
+            ("1\n00:00:01,000 --> 00:00:02,000", False, "Subtitle 1 is incomplete."),
+            ("x\n00:00:01,000 --> 00:00:02,000\nHello", False,
+             "Subtitle 1 has an invalid index."),
+            (first + "\n\n3\n00:00:02,000 --> 00:00:03,000\nWorld", False,
+             "Expected subtitle 2, found 3."),
+            ("1\n00:00:01.000 --> 00:00:02,000\nHello", False,
+             "Subtitle 1 has an invalid timestamp."),
+            (first + "\n\n" + second, True, "Valid SRT."),
+            ((first + "\n\n" + second).replace("\n", "\r\n"), True, "Valid SRT."),
+        )
+        for text, valid, reason in cases:
+            with self.subTest(text=text):
+                self.assertEqual(validate_srt(text), (valid, reason))
+
+    def test_folder_processing_uses_sorted_mp4s_and_standard_worker(self):
+        import standard_pipeline
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in ("b.mp4", "a.mp4", "ignored.mkv", "ignored.MP4"):
+                (folder / name).touch()
+            (folder / "nested.mp4").mkdir()
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.video_paths = [Path("/queue/unchanged.mp4")]
+            app.output_directory = Mock(get=Mock(return_value="/does/not/exist"))
+            app.processing_profile = Mock(get=Mock(return_value="balanced"))
+            app.parallel_queue_mode = Mock(get=Mock(return_value=False))
+            app.token = Mock(get=Mock(return_value="token"))
+            app.model_access_accepted = Mock(get=Mock(return_value=True))
+            app.start_button = Mock()
+            app.folder_button = Mock()
+            app.progress = Mock()
+            app._write_log = Mock()
+            with patch("app.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                    patch("app.threading.Thread") as thread:
+                app.process_folder(folder)
+
+            self.assertEqual(
+                thread.call_args.kwargs["args"],
+                (app, [(folder / "a.mp4", folder / "a.srt"),
+                       (folder / "b.mp4", folder / "b.srt")], "token", "balanced", 1),
+            )
+            self.assertIs(thread.call_args.kwargs["target"], standard_pipeline.process_batch)
+            thread.return_value.start.assert_called_once_with()
+            self.assertEqual(app.video_paths, [Path("/queue/unchanged.mp4")])
+            app.start_button.configure.assert_called_once_with(state="disabled")
+            app.folder_button.configure.assert_called_once_with(state="disabled")
+
+    def test_start_enables_two_workers_when_parallel_mode_selected(self):
+        import standard_pipeline
+
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            video = folder / "clip.mp4"
+            output_dir = folder / "out"
+            output_dir.mkdir()
+            video.touch()
+
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.video_paths = [video]
+            app.output_directory = Mock(get=Mock(return_value=str(output_dir)))
+            app.processing_profile = Mock(get=Mock(return_value="balanced"))
+            app.parallel_queue_mode = Mock(get=Mock(return_value=True))
+            app.token = Mock(get=Mock(return_value="token"))
+            app.model_access_accepted = Mock(get=Mock(return_value=True))
+            app.start_button = Mock()
+            app.folder_button = Mock()
+            app.progress = Mock()
+            app._write_log = Mock()
+
+            with patch("app.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+                "app.threading.Thread"
+            ) as thread:
+                app._start()
+
+            self.assertIs(thread.call_args.kwargs["target"], standard_pipeline.process_batch)
+            self.assertEqual(
+                thread.call_args.kwargs["args"],
+                (app, [(video, output_dir / "clip.srt")], "token", "balanced", 2),
+            )
+
+    def test_srt_review_delete_and_approve_without_library(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "video.srt"
+            output.touch()
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.root = Mock()
+            app._write_log = Mock()
+
+            for approved in (False, True):
+                request = {
+                    "video": root / "video.mp4",
+                    "output": output,
+                    "source_srt": root / "source.srt",
+                    "audio_wav": root / "audio.wav",
+                    "completed": threading.Event(),
+                }
+                with (
+                    patch.object(app, "_show_srt_approval_dialog", return_value=approved),
+                    patch("app.messagebox.askyesno", return_value=False),
+                ):
+                    app._review_srt_request(request)
+                self.assertTrue(request["completed"].is_set())
+                self.assertEqual(request["approved"], approved)
+
+    def test_srt_review_approve_adds_reference_triplet(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output" / "video.srt"
+            output.parent.mkdir()
+            output.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hello.\n",
+                encoding="utf-8",
+            )
+            source = root / "source.srt"
+            audio = root / "audio.wav"
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.root = Mock()
+            app._write_log = Mock()
+            app._refresh_reference_library_count = Mock()
+            request = {
+                "video": root / "media" / "video.mp4",
+                "output": output,
+                "source_srt": source,
+                "audio_wav": audio,
+                "completed": threading.Event(),
+            }
+            imported = root / "library" / "video"
+
+            with (
+                patch.object(app, "_show_srt_approval_dialog", return_value=True),
+                patch("app.messagebox.askyesno", return_value=True),
+                patch("app.reference_library_directory", return_value=root / "library"),
+                patch("app.import_reference_entry", return_value=imported) as importer,
+            ):
+                app._review_srt_request(request)
+
+            self.assertTrue(request["approved"])
+            self.assertTrue(request["library_added"])
+            self.assertTrue(request["completed"].is_set())
+            importer.assert_called_once_with(
+                source, output, audio, "video", root / "library"
+            )
+
+    def test_folder_processing_reports_empty_or_missing_folder(self):
+        with TemporaryDirectory() as directory:
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app._start = Mock()
+            with patch("app.messagebox.showerror") as showerror:
+                app.process_folder(Path(directory))
+                self.assertEqual(showerror.call_args.args[0], "No MP4 files")
+                app.process_folder(Path(directory) / "missing")
+                self.assertEqual(showerror.call_args.args[0], "Folder not found")
+            app._start.assert_not_called()
+
+    def test_proofread_with_ollama_runs_qwen3_and_returns_trimmed_output(self):
+        srt_text = "1\n00:00:01,000 --> 00:00:02,000\nHello.\n"
+        result = Mock(stdout="  " + srt_text + "\n")
+
+        with patch("app.subprocess.run", return_value=result) as run:
+            proofread = proofread_with_ollama(srt_text)
+
+        self.assertEqual(proofread, srt_text.strip())
+        run.assert_called_once()
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["ollama", "run", "qwen3", "--think=false"])
+        self.assertIn("Return ONLY the complete corrected SRT file.", kwargs["input"])
+        self.assertIn("television audio, radio broadcasts", kwargs["input"])
+        self.assertIn("advertising, song lyrics", kwargs["input"])
+        self.assertIn("(BACKGROUND)", kwargs["input"])
+        self.assertIn("Do not modify timestamps or speaker labels", kwargs["input"])
+        self.assertIn(srt_text, kwargs["input"])
+        self.assertTrue(kwargs["capture_output"])
+        self.assertTrue(kwargs["text"])
+        self.assertTrue(kwargs["check"])
+
+    def test_check_ollama_reports_each_failure(self):
+        cases = (
+            (Mock(stdout="NAME ID\nqwen3:latest abc\n"), True, "ready"),
+            (Mock(stdout="NAME ID\nllama3:latest abc\n"), False, "qwen3 model is not installed"),
+            (FileNotFoundError(), False, "not found on PATH"),
+            (subprocess.TimeoutExpired("ollama", 15), False, "did not respond"),
+            (subprocess.CalledProcessError(1, "ollama", stderr="connection refused"), False,
+             "server is not running (connection refused)"),
+        )
+        for outcome, ready, message in cases:
+            with self.subTest(message=message):
+                kwargs = ({"side_effect": outcome} if isinstance(outcome, BaseException)
+                          else {"return_value": outcome})
+                with patch("app.subprocess.run", **kwargs):
+                    ok, status = check_ollama()
+                self.assertEqual(ok, ready)
+                self.assertIn(message, status)
+
+    def test_translate_with_ollama_uses_translation_prompt(self):
+        srt_text = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n"
+        result = Mock(stdout=srt_text)
+
+        with patch("app.subprocess.run", return_value=result) as run:
+            translate_with_ollama(srt_text, "Spanish")
+
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["ollama", "run", "qwen3", "--think=false"])
+        self.assertIn("Translate the text of this Spanish subtitle file", kwargs["input"])
+        self.assertIn("Preserve the tense", kwargs["input"])
+        self.assertIn("Preserve every (BACKGROUND) tag exactly", kwargs["input"])
+        self.assertIn("Preserve all timestamps exactly", kwargs["input"])
+        self.assertIn("Preserve all speaker labels", kwargs["input"])
+        self.assertIn(srt_text, kwargs["input"])
+
+    def test_structure_matches_requires_same_numbers_timestamps_and_speakers(self):
+        source = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola\n"
+        cases = (
+            (source.replace("Hola", "Hello"), True),
+            (source.replace("[Speaker 1]", "[Speaker 2]"), False),
+            (source.replace("00:00:02,000", "00:00:03,000"), False),
+            (source + "\n2\n00:00:02,000 --> 00:00:03,000\n[Speaker 1] Extra\n", False),
+        )
+        for new, expected in cases:
+            with self.subTest(new=new):
+                self.assertEqual(structure_matches(source, new), expected)
+
+
+    def test_subtitle_output_paths_use_media_folder_by_default(self):
+        videos = [Path("/media/first.mp4"), Path("/media/second.wav")]
+
+        self.assertEqual(
+            subtitle_output_paths(videos),
+            [Path("/media/first.srt"), Path("/media/second.srt")],
+        )
+
+    def test_subtitle_output_paths_use_selected_folder(self):
+        videos = [Path("/media/first.mp4"), Path("/media/second.wav")]
+
+        self.assertEqual(
+            subtitle_output_paths(videos, Path("/output")),
+            [Path("/output/first.srt"), Path("/output/second.srt")],
+        )
+
+    def test_subtitle_output_paths_reject_duplicate_names(self):
+        videos = [Path("/one/clip.mp4"), Path("/two/clip.mkv")]
+
+        with self.assertRaisesRegex(ValueError, "duplicate subtitle filenames"):
+            subtitle_output_paths(videos, Path("/output"))
+
+    def test_torchaudio_adapter_restores_legacy_io_apis(self):
+        soundfile = ModuleType("soundfile")
+        soundfile.info = lambda file: SimpleNamespace(
+            samplerate=16000,
+            frames=4,
+            channels=1,
+            subtype="PCM_16",
+        )
+
+        class Waveform:
+            @property
+            def T(self):
+                return "transposed-waveform"
+
+        soundfile.read = lambda *args, **kwargs: (Waveform(), 16000)
+
+        torch = ModuleType("torch")
+        torch.from_numpy = lambda waveform: ("tensor", waveform)
+        torchaudio = ModuleType("torchaudio")
+        numpy = ModuleType("numpy")
+        numpy.ascontiguousarray = lambda waveform: waveform
+
+        with patch.dict(
+            sys.modules,
+            {
+                "soundfile": soundfile,
+                "torch": torch,
+                "torchaudio": torchaudio,
+                "numpy": numpy,
+            },
+        ):
+            ensure_torchaudio_legacy_io()
+
+        self.assertEqual(torchaudio.list_audio_backends(), ["soundfile"])
+        self.assertEqual(torchaudio.info("media.wav").num_frames, 4)
+        self.assertEqual(
+            torchaudio.load("media.wav"),
+            (("tensor", "transposed-waveform"), 16000),
+        )
+
+    def test_huggingface_hub_adapter_maps_legacy_auth_arguments(self):
+        huggingface_hub = ModuleType("huggingface_hub")
+        downloads = []
+
+        def hf_hub_download(repo_id, filename, *, token=None):
+            downloads.append((repo_id, filename, token))
+            return "downloaded-file"
+
+        huggingface_hub.hf_hub_download = hf_hub_download
+        with patch.dict(sys.modules, {"huggingface_hub": huggingface_hub}):
+            ensure_huggingface_hub_auth_compatibility()
+            self.assertEqual(
+                huggingface_hub.hf_hub_download(
+                    "model/repo", "config.yaml", user_auth_token="user-token"
+                ),
+                "downloaded-file",
+            )
+            self.assertEqual(
+                huggingface_hub.hf_hub_download(
+                    "model/repo", "weights.bin", use_auth_token="use-token"
+                ),
+                "downloaded-file",
+            )
+
+        self.assertEqual(
+            downloads,
+            [
+                ("model/repo", "config.yaml", "user-token"),
+                ("model/repo", "weights.bin", "use-token"),
+            ],
+        )
+
+    def test_load_saved_token_reads_token_file(self):
+        with TemporaryDirectory() as directory:
+            token_path = Path(directory) / "huggingface_token"
+            token_path.write_text("hf_example_token\n", encoding="utf-8")
+
+            self.assertEqual(load_saved_token(token_path), "hf_example_token")
+
+    def test_config_directory_uses_usb_config_override(self):
+        with TemporaryDirectory() as directory, patch.dict(
+            "os.environ", {"REELSUB_CONFIG_DIR": directory}
+        ):
+            self.assertEqual(config_directory(), Path(directory))
+
+    def test_config_directory_defaults_to_user_config(self):
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "app.Path.home", return_value=Path("/home/test-user")
+        ):
+            self.assertEqual(
+                config_directory(), Path("/home/test-user/.config/ReelSubs")
+            )
+
+    def test_load_saved_token_returns_empty_when_missing(self):
+        with TemporaryDirectory() as directory:
+            token_path = Path(directory) / "missing_token"
+
+            self.assertEqual(load_saved_token(token_path), "")
+
+    def test_model_access_acceptance_is_saved_and_cleared(self):
+        with TemporaryDirectory() as directory:
+            acceptance_path = Path(directory) / "config" / "model_access_accepted"
+
+            self.assertFalse(is_model_access_accepted(acceptance_path))
+            save_model_access_acceptance(True, acceptance_path)
+            self.assertTrue(is_model_access_accepted(acceptance_path))
+            self.assertEqual(acceptance_path.stat().st_mode & 0o777, 0o600)
+            save_model_access_acceptance(False, acceptance_path)
+            self.assertFalse(is_model_access_accepted(acceptance_path))
+
+    def test_import_reference_entry_saves_only_matching_srt_and_wav(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "verified-source.srt"
+            english = root / "verified-english.srt"
+            audio = root / "verified-audio.wav"
+            source.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n",
+                encoding="utf-8",
+            )
+            english.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hello.\n",
+                encoding="utf-8",
+            )
+            with wave.open(str(audio), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(16000)
+                output.writeframes(b"\0\0" * 48000)
+
+            library = root / "library"
+            destination = import_reference_entry(
+                source, english, audio, "Spanish - Interview 01", library
+            )
+
+            self.assertEqual(
+                sorted(path.name for path in destination.iterdir()),
+                ["audio.wav", "english.srt", "source.srt"],
+            )
+            self.assertEqual(reference_library_entries(library), [destination])
+            with self.assertRaisesRegex(FileExistsError, "already exists"):
+                import_reference_entry(
+                    source, english, audio, "Spanish - Interview 01", library
+                )
+
+    def test_import_reference_entry_rejects_structure_or_audio_mismatch(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.srt"
+            english = root / "english.srt"
+            audio = root / "audio.wav"
+            source.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n",
+                encoding="utf-8",
+            )
+            english.write_text(
+                "1\n00:00:01,000 --> 00:00:03,000\n[Speaker 1] Hello.\n",
+                encoding="utf-8",
+            )
+            with wave.open(str(audio), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(16000)
+                output.writeframes(b"\0\0" * 16000)
+
+            with self.assertRaisesRegex(ValueError, "matching cue numbers"):
+                import_reference_entry(source, english, audio, "Mismatch", root / "library")
+
+            english.write_text(
+                source.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "WAV is only"):
+                import_reference_entry(source, english, audio, "Too long", root / "library")
+
+    def test_pyannote_missing_model_error_explains_required_access(self):
+        error = AttributeError("'NoneType' object has no attribute 'eval'")
+
+        message = pyannote_model_access_error(error)
+
+        self.assertIn("pyannote/segmentation-3.0", message)
+        self.assertIn("Hugging Face token", message)
+        self.assertIn("speaker-diarization-3.1", message)
+
+    def test_pyannote_other_attribute_errors_are_not_rewritten(self):
+        error = AttributeError("'NoneType' object has no attribute 'to'")
+
+        self.assertIsNone(pyannote_model_access_error(error))
+
+    def test_pyannote_checkpoint_compatibility_allowlists_checkpoint_types(self):
+        torch = ModuleType("torch")
+        torch.torch_version = SimpleNamespace(TorchVersion=type("TorchVersion", (), {}))
+        torch.serialization = SimpleNamespace(add_safe_globals=Mock())
+        torch_version = ModuleType("torch.torch_version")
+        torch_version.TorchVersion = torch.torch_version.TorchVersion
+        package_modules = {
+            "pyannote": ModuleType("pyannote"),
+            "pyannote.audio": ModuleType("pyannote.audio"),
+            "pyannote.audio.core": ModuleType("pyannote.audio.core"),
+            "pyannote.audio.core.task": ModuleType("pyannote.audio.core.task"),
+        }
+        task_types = {
+            name: type(name, (), {})
+            for name in ("Problem", "Resolution", "Specifications")
+        }
+        for name, value in task_types.items():
+            setattr(package_modules["pyannote.audio.core.task"], name, value)
+
+        with patch.dict(
+            sys.modules,
+            {
+                "torch": torch,
+                "torch.torch_version": torch_version,
+                **package_modules,
+            },
+        ):
+            ensure_pyannote_checkpoint_compatibility()
+
+        torch.serialization.add_safe_globals.assert_called_once_with(
+            [
+                torch.torch_version.TorchVersion,
+                task_types["Problem"],
+                task_types["Resolution"],
+                task_types["Specifications"],
+            ]
+        )
+
+
+class InterfaceTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f"Tk display unavailable: {error}")
+        self.addCleanup(self.root.destroy)
+        with (
+            patch("app.load_saved_token", return_value=""),
+            patch("app.is_model_access_accepted", return_value=False),
+        ):
+            self.app = ReelSubsApp(self.root)
+        self.root.geometry("760x700")
+        self.root.update()
+
+    def test_theme_icon_and_controls_fit_minimum_window(self):
+        self.assertEqual(ttk.Style(self.root).theme_use(), "clam")
+        with (Path(__file__).parent / "icons" / "reelsubs.png").open("rb") as icon:
+            header = icon.read(24)
+        width, height = struct.unpack(">II", header[16:24])
+        self.assertEqual((self.app.icon.width(), self.app.icon.height()), (width, height))
+        self.assertGreater(self.app.header_icon.width(), 50)
+
+        for widget in (
+            self.app.media_list, self.app.log, self.app.progress,
+            self.app.start_button, self.app.folder_button,
+        ):
+            with self.subTest(widget=widget):
+                self.assertTrue(widget.winfo_ismapped())
+                right = widget.winfo_rootx() - self.root.winfo_rootx() + widget.winfo_width()
+                bottom = widget.winfo_rooty() - self.root.winfo_rooty() + widget.winfo_height()
+                self.assertLessEqual(right, self.root.winfo_width())
+                self.assertLessEqual(bottom, self.root.winfo_height())
+
+    def test_only_one_processing_pipeline_is_offered(self):
+        widgets = [self.root]
+        texts = []
+        while widgets:
+            widget = widgets.pop()
+            widgets.extend(widget.winfo_children())
+            if "text" in widget.keys():
+                texts.append(str(widget.cget("text")))
+        for label in ("Whisper model", "Translate to English", "Proofread with Ollama",
+                      "Standard pipeline (WhisperX large-v3)"):
+            self.assertNotIn(label, texts)
+        self.assertIn("WhisperX large-v3 transcription and English subtitles.", texts)
+        self.assertIn("Human-verified reference SRT library", texts)
+
+    def test_processing_profile_control_has_expected_values(self):
+        self.assertEqual(self.app.processing_profile.get(), "balanced")
+        self.assertEqual(tuple(self.app.profile_combo.cget("values")), ("quality", "balanced", "fast"))
+
+    def test_queue_and_activity_controls_still_work(self):
+        with patch("app.filedialog.askopenfilenames", return_value=("/one.mp4", "/two.mp4")):
+            self.app._choose_input()
+        self.assertEqual(self.app.media_list.size(), 2)
+        self.app.media_list.selection_set(0)
+        self.app._remove_selected()
+        self.assertEqual(self.app.video_paths, [Path("/two.mp4")])
+        self.app._clear_list()
+        self.assertEqual(self.app.media_list.size(), 0)
+        with patch("app.messagebox.showerror") as showerror:
+            self.app.start_button.invoke()
+        showerror.assert_called_once_with("Add media", "Add at least one media file.")
+        self.app._write_log("Processing started")
+        self.assertIn("Processing started", self.app.log.get("1.0", "end"))
+        self.assertEqual(str(self.app.log.cget("state")), "disabled")
+
+    def test_folder_button_selects_folder(self):
+        with (
+            patch("app.filedialog.askdirectory", return_value="/media/films"),
+            patch.object(self.app, "process_folder") as process_folder,
+        ):
+            self.app.folder_button.invoke()
+        process_folder.assert_called_once_with(Path("/media/films"))
 
 
 if __name__ == "__main__":

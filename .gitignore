@@ -2,16 +2,43 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.ses
 
 # Virtual environments
 venv/
 .venv/
+whisperx-venv/
+venv-*/
+whisperx-*/
+
+# Generated distribution bundles
+/dist/
+/build/
+/ReelSub USB/data/
+/ReelSub USB/venv-*/
+/ReelSubs/
 
 # Local data and generated media
 /input/
 /output/
 /cache/
+/tmp/
+/reference-srt/
+Accuracy test/
+Organized results/
+pipeline_rerun_*/
+strong-full-pipeline-*/
+*.mp3
 *.wav
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.opus
+*.wma
 *.srt
 *.mp4
 *.mkv
@@ -20,11 +47,27 @@ venv/
 *.webm
 *.m4v
 *.pt
+*.pth
+*.ckpt
+*.safetensors
+*.tar
+*.tar.gz
+*.zip
+*.log
+*.tsv
 
 # Local credentials and editor/OS files
 .env
 .env.*
 !.env.example
+huggingface_token
+model_access_accepted
 .vscode/
 .idea/
 .DS_Store
+
+# Generated reports and bundled evaluation data
+test_results.json
+EXECUTIVE_SUMMARY.md
+QUALITY_REPORT_*.md
+SCORECARD.md

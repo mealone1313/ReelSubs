@@ -9,13 +9,23 @@ mkdir -p "$OUTPUT_DIR"
 tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     --transform='s,^,ReelSubs/,' \
     app.py \
+    standard_pipeline.py \
     icons/reelsubs.png \
     install.sh \
+    make-usb-bundle.sh \
+    setup-usb.sh \
+    launch-usb.sh \
+    README-usb.md \
     package.sh \
     requirements.txt \
+    requirements-whisperx.txt \
     README.md \
+    RESPONSIBLE_AI.md \
+    noise_reduce.py \
+    NOISE_REDUCTION.md \
     LICENSE \
     test_app.py \
+    test_standard_pipeline.py \
     .gitignore
 
 printf 'Created Linux installer bundle: %s\n' "$OUTPUT_FILE"

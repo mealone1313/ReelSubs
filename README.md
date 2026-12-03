@@ -1,54 +1,213 @@
 # ReelSubs
 
-ReelSubs is a Linux desktop app that transcribes video and creates speaker-labeled
-SRT subtitles with OpenAI Whisper and pyannote.audio.
+ReelSubs is a Linux desktop app for creating speaker-labeled subtitles. Its
+processing workflow includes strong noise reduction, Demucs, direct WhisperX,
+pyannote diarization and Qwen3 translation and cleanup.
 
 ## Features
 
-- Choose a video and where to save the resulting SRT.
-- Select a Whisper model for transcription.
-- Label transcript segments with diarized speakers.
-- Process in the background while keeping the desktop window responsive.
+- Queue multiple video or audio files and process them sequentially.
+- Process all `.mp4` files in a folder in sorted order.
+- Save each SRT beside its media file or choose a shared output folder.
+- Transcribe speech with WhisperX large-v3 and produce English subtitles.
+- Add speaker labels using pyannote diarization.
+- Translate non-English speech and polish English subtitles with Ollama and pinned `qwen3:8b`.
+- Require human approval of each generated SRT before treating it as final.
+- Choose processing profiles (`quality`, `balanced`, `fast`) to balance speed and output quality.
+- Use a cinema-inspired burgundy, cream, and gold interface.
+- Keep processing in the background while the desktop window remains responsive.
+- Launch ReelSubs from your desktop applications menu with its custom icon.
 
 ## Requirements
 
 - Fedora or another `dnf`-based Linux distribution.
-- Internet access for dependencies and first-run model downloads.
-- A Hugging Face account with access to
-  [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1).
+- Internet access for installing packages and downloading model weights.
+- Several gigabytes of free disk space for Python packages and model weights.
+- Python dependencies are installed in an isolated virtual environment, with
+  pyannote.audio 3.x for the supported pipeline API.
+- PyAV is constrained below version 19 for compatibility with Faster-Whisper.
+- A Hugging Face account and access to both
+  [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
+  and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0).
+- The processing pipeline requires FFmpeg/ffprobe, Demucs, WhisperX 3.8.6,
+  the Ollama command on PATH, and a running Ollama service with Qwen3. The installer uses a separate
+  WhisperX environment; its executable can also be supplied through the
+  `REELSUB_WHISPERX` environment variable. Model downloads require substantial space.
+  Subtitle Edit is optional for manual review.
 
-## Installation
+## Download and install
 
-Clone the repository, then run the installer:
+For a USB-oriented setup on compatible Linux computers, see
+[README-usb.md](README-usb.md). Run `./make-usb-bundle.sh`
+to create or refresh that folder from the current source.
+
+Download the source from GitHub using **Code → Download ZIP**, extract it, open
+a terminal in the extracted folder, and run:
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/ReelSubs.git
+./install.sh
+```
+
+Alternatively, if you have a `ReelSubs-linux.tar.gz` installer bundle, extract
+and install it with:
+
+```bash
+tar -xzf ReelSubs-linux.tar.gz
 cd ReelSubs
 ./install.sh
 ```
 
-The installer uses `sudo` to install system packages and creates a virtual
-environment in `~/video-forensics-ai`. Run the app with:
+The installer installs system dependencies and Python packages, creates
+`~/ReelSubs`, and adds ReelSubs to your desktop applications menu. It uses
+`sudo` to install Fedora packages and may prompt for your system password. You
+can also start the app from a terminal:
 
 ```bash
-source ~/video-forensics-ai/venv/bin/activate
-python ~/video-forensics-ai/app.py
+~/ReelSubs/launch.sh
 ```
+
+The download is an installer bundle, not a fully offline standalone executable:
+installation needs internet access, and the large Whisper and pyannote models
+are downloaded on first use.
+The installer creates `~/ReelSubs/venv` for the app and
+`~/ReelSubs/whisperx-venv` for WhisperX. An existing installation may use
+different working environment paths in its launcher; copying updated source
+files does not automatically rebuild those environments.
+
+To create a Linux installer bundle from a checkout, run `./package.sh`. It
+creates `dist/ReelSubs-linux.tar.gz`; the generated `dist/` folder is not
+included in Git. Attach the archive to a GitHub release if you want to offer it
+as a separate download.
+
+The installer asks whether you accepted the model conditions and records your
+confirmation in `~/.config/ReelSubs/model_access_accepted`. It also offers to
+save an optional Hugging Face access token in
+`~/.config/ReelSubs/huggingface_token` with owner-only permissions. Press Enter
+at the token prompt to skip saving a token and enter one in the app later.
 
 ## First use
 
-1. Accept the access conditions for
-   [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1).
-2. Create a Hugging Face access token.
-3. Open ReelSubs, choose a video, an SRT destination, and a Whisper model.
-4. Enter your Hugging Face token when prompted in the app.
+1. Sign in to Hugging Face and accept the model access conditions on both the
+   [pyannote/speaker-diarization-3.1 page](https://huggingface.co/pyannote/speaker-diarization-3.1)
+   and the
+   [pyannote/segmentation-3.0 page](https://huggingface.co/pyannote/segmentation-3.0).
+   The installer cannot accept them for you; it only records your confirmation.
+2. Create a Hugging Face access token for the account that has model access.
+3. Open ReelSubs, add media files, choose an output folder if desired, and use
+   the saved token or enter one.
 
-The token is used for the current run and is not saved. Model weights are
-downloaded by their libraries the first time they are needed.
+All media use the same WhisperX large-v3 pipeline. Non-English source cues are
+translated to English; English source cues skip translation. ReelSubs pins
+`qwen3:8b` for both translation and polish stages. The legacy pipeline and its model, translation,
+and optional proofreading controls are no longer available. Ollama/Qwen3 is
+required, not optional; there is no fallback to the legacy pipeline.
 
-## Tests
+Use the **Processing profile** selector to control runtime behavior:
 
-The helper tests use Python's standard library:
+- `quality`: stronger denoise, smaller WhisperX batches, polish enabled.
+- `balanced`: default profile tuned for stable quality and runtime.
+- `fast`: lighter denoise, larger WhisperX batches, and skips polish for speed.
+- Optional queue mode: enable **2-worker parallel queue mode** in the app to
+  process up to two files concurrently during batch runs.
+
+ReelSubs also tunes WhisperX CPU settings to available hardware each run. For
+high-core systems it increases batch and thread counts automatically; for lower
+core systems it clamps thread usage to avoid oversubscription. If needed, set
+`REELSUB_WHISPERX_BATCH_SIZE` and/or `REELSUB_WHISPERX_THREADS` to force
+specific values.
+
+To process a folder, select **Process MP4 folder** and choose a folder. The app
+processes its `.mp4` files in sorted order, without changing the media queue.
+Folder processing saves each SRT beside its video, regardless of the selected
+queue output folder, and skips existing output files.
+
+## Human-verified reference SRT library
+
+Select **Import source + English SRT…** to save a verified reference sample.
+ReelSubs asks for the source-language SRT, the matching English SRT, and the WAV
+used to create them. Name the sample so the source language is clear, for
+example `Spanish - Interview 01`.
+
+The app validates that both SRT files have the same cue numbers, timestamps,
+and speaker labels, and that all subtitle cues fit within the WAV duration.
+Each saved sample contains exactly:
+
+```text
+source.srt
+english.srt
+audio.wav
+```
+
+References are stored under `~/.config/ReelSubs/reference-srt/`, or under the
+`REELSUB_CONFIG_DIR` override. Use **Open library folder…** to browse them.
+Importing the same name twice is rejected so verified references are not
+silently overwritten.
+
+After each media file finishes, ReelSubs pauses that job and shows an
+**Approve** / **Delete** dialog for the generated SRT. Delete removes only the
+generated subtitle file. Approve keeps the subtitle, then asks whether to add
+it to the reference library. If Yes, ReelSubs:
+
+1. Saves the source-language subtitle as `source.srt`.
+2. Saves the approved final English subtitle as `english.srt`.
+3. Saves the processed input as `audio.wav`.
+4. Moves the final English SRT beside the original media file. No source SRT or
+   WAV is saved beside the media.
+
+If the user chooses not to update the library, the final SRT remains in the
+output location selected by the current processing settings.
+
+## Processing pipeline
+
+For each file ReelSubs extracts a 44.1 kHz stereo WAV, applies strong FFmpeg
+`afftdn` noise reduction, and separates all four Demucs `htdemucs` stems.
+WhisperX large-v3 detects the source language, transcribes and aligns source
+words. ReelSubs runs pyannote on the vocal stem, maps speakers by overlap,
+translates each source cue with context using `qwen3:8b`, then asks
+`qwen3:8b` to polish the English text. It rejects changed cue numbers,
+timestamps,
+speaker labels, missing entries, malformed timestamps or overlapping cues.
+Ollama translation/polish calls are chunked and retried with backoff to reduce
+long-job timeout and malformed-response failures.
+Processing intermediates use a temporary scratch directory that is deleted
+after success or failure. The final approved SRT is retained outside the
+scratch directory. Reference-library copies are retained only when the user
+explicitly approves that choice. Existing subtitle files are not overwritten.
+
+WhisperX word timestamps apply to **source-language words**, not English
+translation. English cues use source segment boundaries. Detection is based on
+the first 30 seconds; low-confidence language detection is flagged for review.
+Some source words may not align. Strong denoising may remove speech. Qwen3
+preserves cue boundaries; long cues
+are flagged rather than split without reliable timing. A JSON report flags
+durations outside 1–7 seconds, reading speed above 20 characters/second, more
+than two lines and lines above 42 characters. These are review heuristics, not
+guarantees of quality. Open the generated draft in Subtitle Edit or another
+editor for **manual final review and fixes**; ReelSubs does not claim that review was
+performed. Revalidate after manual edits, which can change timestamps or cues.
+Translation, speakers and timing remain unverified without a reference.
+
+The resulting SRT is saved beside its media file or in the selected output
+folder. Existing files at those paths are skipped and left unchanged.
+
+ReelSubs processes queued files one by one and reports any individual failures
+after continuing with the rest of the queue. It shows the saved model access
+confirmation and requires it before starting diarization. The confirmation is
+stored only on this computer; Hugging Face still verifies model access using
+your account and token.
+
+Model weights are downloaded by their respective libraries on first use.
+ReelSubs pins pyannote.audio to its supported 3.x pipeline API and includes a
+compatibility adapter for newer torchaudio versions that removed legacy
+audio-backend APIs. The adapter uses SoundFile for the PCM WAV files prepared
+for processing. It also maps pyannote's legacy Hugging Face authentication
+arguments to the current Hugging Face Hub `token` argument and allowlists the
+pyannote checkpoint metadata types required by recent PyTorch safe loading.
+
+## Run tests
+
+The tests use only the Python standard library. Interface tests need an
+available graphical display and are skipped if one is unavailable:
 
 ```bash
 python3 -m unittest -v
@@ -56,8 +215,30 @@ python3 -m unittest -v
 
 ## Notes
 
-- The included installer targets Fedora and other `dnf`-based systems.
-- PyTorch and model downloads are large. GPU acceleration depends on the
-  installed PyTorch build and available hardware.
-- Speaker labels are assigned by the greatest time overlap between a transcript
-  segment and diarization turns.
+- PyTorch and model downloads are large. The pipeline runs Demucs and WhisperX
+  on CPU; speaker diarization uses its own device configuration.
+- Speaker labels are assigned to each transcript segment by maximum time
+  overlap with the diarization turns.
+- Translation and speaker labels are model-generated and may contain errors.
+- AI-generated subtitles must be reviewed by a person, especially before
+  accessibility, legal, medical, educational, or public-facing use.
+- Do not process recordings or add reference material without the rights and
+  consent required to use the audio and transcript.
+- Do not use ReelSubs to create or support prohibited sexual, exploitative,
+  violent-extremist, deceptive, harassing, or otherwise unlawful content.
+
+See [RESPONSIBLE_AI.md](RESPONSIBLE_AI.md) for AI limitations, privacy,
+human-oversight, intellectual-property, and acceptable-use guidance.
+
+## License
+
+ReelSubs is available under the [MIT License](LICENSE). Dependencies and
+downloaded models have their own licenses and access conditions. Verify that
+each media file, subtitle, dataset, model, and included asset may lawfully be
+processed and redistributed for the intended use.
+
+The ReelSubs application icon in [icons/reelsubs.png](icons/reelsubs.png) was
+created from the maintainer's original concept and prompts using AI-assisted
+image generation. No third-party icon or logo is knowingly incorporated. The
+icon is distributed with this repository under the project's MIT License to
+the extent permitted by applicable law.
