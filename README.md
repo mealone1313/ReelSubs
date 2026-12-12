@@ -8,15 +8,20 @@ pyannote diarization and Qwen3 translation and cleanup.
 
 - Queue multiple video or audio files and process them sequentially.
 - Process all `.mp4` files in a folder in sorted order.
-- Save each SRT beside its media file or choose a shared output folder.
+- Save each approved final SRT beside its original media file.
 - Transcribe speech with WhisperX large-v3 and produce English subtitles.
 - Add speaker labels using pyannote diarization.
 - Translate non-English speech and polish English subtitles with Ollama and pinned `qwen3:8b`.
 - Require human approval of each generated SRT before treating it as final.
 - Choose processing profiles (`quality`, `balanced`, `fast`) to balance speed and output quality.
-- Use a cinema-inspired burgundy, cream, and gold interface.
+- Use a cinematic burgundy backdrop, mahogany cards, champagne text, gold
+  accents, and pink secondary highlights.
+- Switch to a modern dark interface from the footer toggle, using a deep navy
+  background, electric blue and magenta accents, and light-blue typography.
 - Keep processing in the background while the desktop window remains responsive.
 - Launch ReelSubs from your desktop applications menu with its custom icon.
+- Open at a standard 1210×728 desktop window size, with scrolling available
+  when the desktop is smaller.
 
 ## Requirements
 
@@ -33,7 +38,7 @@ pyannote diarization and Qwen3 translation and cleanup.
   the Ollama command on PATH, and a running Ollama service with Qwen3. The installer uses a separate
   WhisperX environment; its executable can also be supplied through the
   `REELSUB_WHISPERX` environment variable. Model downloads require substantial space.
-  Subtitle Edit is optional for manual review.
+  The system text editor is used for manual review.
 
 ## Download and install
 
@@ -83,7 +88,10 @@ The installer asks whether you accepted the model conditions and records your
 confirmation in `~/.config/ReelSubs/model_access_accepted`. It also offers to
 save an optional Hugging Face access token in
 `~/.config/ReelSubs/huggingface_token` with owner-only permissions. Press Enter
-at the token prompt to skip saving a token and enter one in the app later.
+at the token prompt to skip saving it there. ReelSubs can also use an `HF_TOKEN`
+environment variable or an existing Hugging Face CLI login from
+`$HF_HOME/token` (or `~/.cache/huggingface/token`); otherwise, enter one in the
+app.
 
 ## First use
 
@@ -93,8 +101,7 @@ at the token prompt to skip saving a token and enter one in the app later.
    [pyannote/segmentation-3.0 page](https://huggingface.co/pyannote/segmentation-3.0).
    The installer cannot accept them for you; it only records your confirmation.
 2. Create a Hugging Face access token for the account that has model access.
-3. Open ReelSubs, add media files, choose an output folder if desired, and use
-   the saved token or enter one.
+3. Open ReelSubs, add media files, and use the saved token or enter one.
 
 All media use the same WhisperX large-v3 pipeline. Non-English source cues are
 translated to English; English source cues skip translation. ReelSubs pins
@@ -118,8 +125,8 @@ specific values.
 
 To process a folder, select **Process MP4 folder** and choose a folder. The app
 processes its `.mp4` files in sorted order, without changing the media queue.
-Folder processing saves each SRT beside its video, regardless of the selected
-queue output folder, and skips existing output files.
+folder processing saves each approved SRT beside its video and skips existing
+output files.
 
 ## Human-verified reference SRT library
 
@@ -143,19 +150,24 @@ References are stored under `~/.config/ReelSubs/reference-srt/`, or under the
 Importing the same name twice is rejected so verified references are not
 silently overwritten.
 
-After each media file finishes, ReelSubs pauses that job and shows an
-**Approve** / **Delete** dialog for the generated SRT. Delete removes only the
-generated subtitle file. Approve keeps the subtitle, then asks whether to add
-it to the reference library. If Yes, ReelSubs:
+After each media file finishes, ReelSubs pauses that job and shows a
+translation-verification dialog with `source.srt` and `final.srt` previews.
+Each file can be opened in the system text editor for verification and
+correction. After saving external changes, select **Reload
+previews**, then **Translation verified — continue**. ReelSubs revalidates both
+files and asks for final approval only at that point. Approve saves the
+verified final English SRT beside the original media, then asks whether to add
+the verified files to the reference library. If Yes, ReelSubs:
 
 1. Saves the source-language subtitle as `source.srt`.
 2. Saves the approved final English subtitle as `english.srt`.
 3. Saves the processed input as `audio.wav`.
-4. Moves the final English SRT beside the original media file. No source SRT or
-   WAV is saved beside the media.
+4. Keeps the final English SRT beside the original media file. No source SRT
+   or WAV is saved beside the media.
 
-If the user chooses not to update the library, the final SRT remains in the
-output location selected by the current processing settings.
+If the user chooses not to update the library, only the approved final English
+SRT is saved beside the original media; the source SRT and WAV remain temporary
+and are discarded.
 
 ## Processing pipeline
 
@@ -182,13 +194,13 @@ preserves cue boundaries; long cues
 are flagged rather than split without reliable timing. A JSON report flags
 durations outside 1–7 seconds, reading speed above 20 characters/second, more
 than two lines and lines above 42 characters. These are review heuristics, not
-guarantees of quality. Open the generated draft in Subtitle Edit or another
-editor for **manual final review and fixes**; ReelSubs does not claim that review was
+guarantees of quality. Open the generated draft in the system text editor for
+**manual final review and fixes**; ReelSubs does not claim that review was
 performed. Revalidate after manual edits, which can change timestamps or cues.
 Translation, speakers and timing remain unverified without a reference.
 
-The resulting SRT is saved beside its media file or in the selected output
-folder. Existing files at those paths are skipped and left unchanged.
+The resulting approved SRT is saved beside its media file. Existing files at
+those paths are skipped and left unchanged.
 
 ReelSubs processes queued files one by one and reports any individual failures
 after continuing with the rest of the queue. It shows the saved model access

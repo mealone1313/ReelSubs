@@ -21,6 +21,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     requirements-whisperx.txt \
     README.md \
     RESPONSIBLE_AI.md \
+    .github/SECURITY.md \
     noise_reduce.py \
     NOISE_REDUCTION.md \
     LICENSE \

@@ -88,6 +88,14 @@ class StandardPipelineTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 pipeline.process(video, output, diarizer, lambda _: None)
 
+    def test_demucs_disables_unsupported_nnpack_backend(self):
+        command = pipeline.demucs_command(Path("/audio/clean.wav"), Path("/output"))
+
+        self.assertEqual(command[:2], [pipeline.sys.executable, "-c"])
+        self.assertIn("torch.backends.nnpack.set_flags(False)", command[2])
+        self.assertEqual(command[command.index("-o") + 1], "/output")
+        self.assertEqual(command[-1], "/audio/clean.wav")
+
     def test_non_english_pipeline_translates_then_polishes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -262,6 +270,66 @@ class StandardPipelineTests(unittest.TestCase):
                 )
             self.assertEqual(language, "pt")
             self.assertTrue(any("low" in warning for warning in warnings))
+
+    def test_whisperx_retries_once_after_transient_native_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            vocals.touch()
+            calls = 0
+
+            def fake_run(command, stage, logfile):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    logfile.write_text("segmentation-related first failure\n")
+                    raise RuntimeError("WhisperX failed (exit 1)")
+                logfile.write_text(
+                    "Detected language: es (0.99) in first 30s of audio\n"
+                )
+                (work / "whisperx-retry/vocals.json").write_text(json.dumps({
+                    "segments": [{
+                        "start": 1, "end": 2, "text": "Hola",
+                        "words": [{"word": "Hola", "start": 1, "end": 2}],
+                    }],
+                }))
+
+            logs = []
+            with (
+                patch.object(pipeline, "whisperx_executable", return_value="/whisperx"),
+                patch.object(pipeline, "run_command", side_effect=fake_run),
+            ):
+                segments, language, _ = pipeline.transcribe(
+                    vocals,
+                    work,
+                    logs.append,
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                )
+
+            self.assertEqual(calls, 2)
+            self.assertEqual(len(segments), 1)
+            self.assertEqual(language, "es")
+            self.assertTrue(any("retrying" in message for message in logs))
+
+    def test_run_command_includes_recent_log_lines_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logfile = Path(directory) / "stage.log"
+
+            def fail(command, **kwargs):
+                kwargs["stdout"].write("native library failed\n")
+                return SimpleNamespace(returncode=1)
+
+            with (
+                patch.object(
+                    pipeline.subprocess,
+                    "run",
+                    side_effect=fail,
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "Last WhisperX log lines:\\nnative library failed"
+                ),
+            ):
+                pipeline.run_command(["whisperx"], "WhisperX", logfile)
 
     def test_whisperx_retries_with_full_audio_when_vocals_are_empty(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -468,7 +536,7 @@ class StandardPipelineTests(unittest.TestCase):
                 ReelSubsApp._start(gui)
             self.assertIs(thread.call_args.kwargs["target"], pipeline.process_batch)
             self.assertEqual(thread.call_args.kwargs["args"],
-                             (gui, [(media, output_dir / "media.srt")], "token", "balanced", 1))
+                             (gui, [(media, media.with_suffix(".srt"))], "token", "balanced", 1))
             gui.standard_pipeline.get.assert_not_called()
             thread.return_value.start.assert_called_once_with()
 
@@ -563,6 +631,59 @@ class StandardPipelineTests(unittest.TestCase):
 
             self.assertFalse(output.exists())
             reviewer.assert_called_once()
+
+    def test_approval_creates_final_output_only_after_review(self):
+        source = "1\n00:00:01,000 --> 00:00:03,000\n[Speaker 1] Hello.\n"
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            output = work / "video.srt"
+            (work / "audio.wav").touch()
+            diarizer = Mock(return_value=SimpleNamespace(itertracks=Mock(return_value=[
+                (SimpleNamespace(start=0, end=4), None, "SPEAKER_00")
+            ])))
+
+            def approve(video, final_path, source_srt, audio_wav, english_srt):
+                self.assertFalse(final_path.exists())
+                self.assertTrue(source_srt.is_file())
+                self.assertTrue(audio_wav.is_file())
+                self.assertTrue(english_srt.is_file())
+                english_srt.write_text(
+                    "\ufeff"
+                    + source.replace(
+                        "00:00:03,000", "00:00:04,000"
+                    ).replace("Hello.", "Hello, edited."),
+                    encoding="utf-8",
+                )
+                return True
+
+            with (
+                patch.object(pipeline, "transcribe", return_value=(
+                    [{"start": 1.0, "end": 3.0, "text": "Hello."}], "en", [])),
+                patch.object(
+                    pipeline.subprocess, "run",
+                    return_value=SimpleNamespace(stdout="5.0"),
+                ),
+                patch.object(pipeline, "polish_source", return_value=source),
+            ):
+                pipeline.finish(
+                    vocals,
+                    work,
+                    output,
+                    diarizer,
+                    lambda _: None,
+                    "balanced",
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                    approve,
+                    work / "video.mp4",
+                )
+
+            self.assertEqual(
+                output.read_text(encoding="utf-8"),
+                source.replace(
+                    "00:00:03,000", "00:00:04,000"
+                ).replace("Hello.", "Hello, edited."),
+            )
 
     def test_final_output_created_during_processing_is_not_overwritten(self):
         source = "1\n00:00:01,000 --> 00:00:03,000\n[Speaker 1] Hello.\n"

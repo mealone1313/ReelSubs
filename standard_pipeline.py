@@ -163,7 +163,12 @@ def run_command(command: list[str], stage: str, log_path: Path) -> None:
     with log_path.open("x", encoding="utf-8") as log:
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, text=True)
     if result.returncode:
-        raise RuntimeError(f"{stage} failed (exit {result.returncode}); see {log_path}.")
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        details = "\n".join(lines[-20:]).strip()
+        suffix = f"\nLast {stage} log lines:\n{details}" if details else ""
+        raise RuntimeError(
+            f"{stage} failed (exit {result.returncode}); see {log_path}.{suffix}"
+        )
 
 
 def whisperx_executable() -> str:
@@ -172,6 +177,27 @@ def whisperx_executable() -> str:
     if not candidate or not Path(candidate).is_file() or not os.access(candidate, os.X_OK):
         raise RuntimeError("WhisperX executable not found. Configure REELSUB_WHISPERX or install whisperx on PATH.")
     return candidate
+
+
+def demucs_command(clean_audio: Path, output_directory: Path) -> list[str]:
+    disable_nnpack = (
+        "import torch; "
+        "torch.backends.nnpack.set_flags(False); "
+        "from demucs.separate import main; "
+        "main()"
+    )
+    return [
+        sys.executable,
+        "-c",
+        disable_nnpack,
+        "-n",
+        DEMUC_MODEL,
+        "-d",
+        "cpu",
+        "-o",
+        str(output_directory),
+        str(clean_audio),
+    ]
 
 
 def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: dict[str, Any]) -> tuple[list[dict[str, Any]], str, list[str]]:
@@ -198,7 +224,11 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
             raise ValueError("WhisperX returned an invalid transcript.")
         return segments, log_path.read_text(encoding="utf-8")
 
-    segments, text = run_whisperx(vocals, "whisperx")
+    try:
+        segments, text = run_whisperx(vocals, "whisperx")
+    except RuntimeError:
+        log("WhisperX failed once; retrying with the same conservative settings.")
+        segments, text = run_whisperx(vocals, "whisperx-retry")
     fallback = work / "denoised.wav"
     if not segments and fallback.is_file() and fallback != vocals:
         log(
@@ -362,7 +392,7 @@ def process(
     diarizer: Any,
     log: Callable[[str], None],
     profile: str = "balanced",
-    reviewer: Callable[[Path, Path, Path, Path], bool] | None = None,
+    reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
 ) -> list[str]:
     profile_name, settings = profile_settings(profile)
     if output.exists():
@@ -386,8 +416,7 @@ def process(
             f"Translate={QWEN_TRANSLATE_MODEL}, Polish={QWEN_POLISH_MODEL}, "
             f"Pyannote={PYANNOTE_MODEL}.")
         log(f"Separating audio with Demucs {DEMUC_MODEL}.")
-        run_command([sys.executable, "-m", "demucs", "-n", DEMUC_MODEL,
-                     "-d", "cpu", "-o", str(work / "separated"), str(clean)],
+        run_command(demucs_command(clean, work / "separated"),
                     "Demucs", work / "demucs.log")
         stem_dir = work / "separated/htdemucs/denoised"
         for stem in ("vocals", "drums", "bass", "other"):
@@ -402,7 +431,7 @@ def process(
 def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
            log: Callable[[str], None], profile: str,
            settings: dict[str, Any],
-           reviewer: Callable[[Path, Path, Path, Path], bool] | None = None,
+           reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
            video: Path | None = None) -> list[str]:
     log(f"Transcribing and aligning source language with WhisperX {WHISPERX_MODEL}.")
     segments, language, warnings = transcribe(vocals, work, log, settings)
@@ -424,7 +453,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
                    for start, end, label in turns], f, indent=2)
     source = app.build_srt(segments, turns)
     parse_srt(source)
-    with (work / "speaker_labeled.srt").open("x", encoding="utf-8") as f:
+    with (work / "source.srt").open("x", encoding="utf-8") as f:
         f.write(source)
     log(f"Translating source cues from {language} to English with {QWEN_TRANSLATE_MODEL}.")
     translated = translate_source(source, language, work,
@@ -438,7 +467,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
         log(f"Polishing English subtitles with {QWEN_POLISH_MODEL}.")
         polished = polish_source(translated, work,
                                  temperature=settings["polish_temperature"])
-    with (work / "qwen_candidate.srt").open("x", encoding="utf-8") as f:
+    with (work / "final.srt").open("x", encoding="utf-8") as f:
         f.write(polished)
     parse_srt(polished)
     if not app.structure_matches(translated, polished):
@@ -446,20 +475,26 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
     warnings += quality_checks(polished)
     with (work / "quality_report.json").open("x", encoding="utf-8") as f:
         json.dump({"warnings": warnings, "word_timestamps": "source language only; see whisperx/vocals.json",
-                   "subtitle_edit_final_review": "not performed",
+                   "text_editor_final_review": "pending approval",
                    "processing_profile": profile}, f, indent=2)
-    with output.open("x", encoding="utf-8") as f:
-        f.write(polished.rstrip() + "\n")
     if reviewer is not None and video is not None:
         log(f"Waiting for approval of generated subtitles: {output}")
         approved = reviewer(
             video,
             output,
-            work / "speaker_labeled.srt",
+            work / "source.srt",
             work / "audio.wav",
+            work / "final.srt",
         )
         if not approved:
-            output.unlink(missing_ok=True)
+            return warnings
+        approved_text = (work / "final.srt").read_text(encoding="utf-8-sig")
+        parse_srt(approved_text)
+        final_text = approved_text
+    else:
+        final_text = polished
+    with output.open("x", encoding="utf-8") as f:
+        f.write(final_text.rstrip() + "\n")
     return warnings
 
 
@@ -511,11 +546,13 @@ def process_batch(
             return local_state.pipeline
 
         requested_workers = 2 if max_workers >= 2 else 1
-        library_outputs: set[Path] = set()
-        library_outputs_lock = threading.Lock()
 
         def review_output(
-            video: Path, output: Path, source_srt: Path, audio_wav: Path
+            video: Path,
+            output: Path,
+            source_srt: Path,
+            audio_wav: Path,
+            english_srt: Path,
         ) -> bool:
             completed = threading.Event()
             request: dict[str, Any] = {
@@ -523,14 +560,12 @@ def process_batch(
                 "output": output,
                 "source_srt": source_srt,
                 "audio_wav": audio_wav,
+                "english_srt": english_srt,
                 "completed": completed,
                 "approved": False,
             }
             gui.events.put(("review_srt", request))
             completed.wait()
-            if request.get("library_added"):
-                with library_outputs_lock:
-                    library_outputs.add(output)
             return bool(request["approved"])
 
         def process_job(video: Path, output: Path) -> tuple[str, Path, list[str] | str]:
@@ -546,17 +581,6 @@ def process_batch(
             )
             if not output.exists():
                 return "deleted", output, warnings
-            with library_outputs_lock:
-                update_library = output in library_outputs
-            if update_library:
-                beside_media = video.with_suffix(output.suffix)
-                if beside_media != output:
-                    if beside_media.exists():
-                        raise FileExistsError(
-                            f"Subtitle already exists beside the media: {beside_media}"
-                        )
-                    shutil.move(output, beside_media)
-                    output = beside_media
             return "completed", output, warnings
 
         failures = []
@@ -577,7 +601,7 @@ def process_batch(
                         continue
                     completed += 1
                     gui.events.put(
-                        ("log", f"Approved {saved_output}. Manual Subtitle Edit review required.")
+                        ("log", f"Approved and saved verified subtitles: {saved_output}.")
                     )
                     for warning in warnings:
                         gui.events.put(("log", warning))
@@ -606,7 +630,7 @@ def process_batch(
                             continue
                         completed += 1
                         gui.events.put(
-                            ("log", f"Approved {saved_output}. Manual Subtitle Edit review required.")
+                            ("log", f"Approved and saved verified subtitles: {saved_output}.")
                         )
                         for warning in warnings:
                             gui.events.put(("log", warning))
@@ -620,6 +644,6 @@ def process_batch(
         if failures:
             gui.events.put(("error", message + "\n" + "\n".join(failures)))
         else:
-            gui.events.put(("done", message + " Open each SRT in Subtitle Edit for final review."))
+            gui.events.put(("done", message))
     except Exception as error:
         gui.events.put(("error", f"Standard pipeline failed: {type(error).__name__}: {error}"))

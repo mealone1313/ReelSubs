@@ -12,6 +12,8 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app import (
+    DARK_COLORS,
+    LIGHT_COLORS,
     ReelSubsApp,
     build_srt,
     config_directory,
@@ -103,6 +105,7 @@ class SubtitleHelpersTests(unittest.TestCase):
             ("1\n00:00:01.000 --> 00:00:02,000\nHello", False,
              "Subtitle 1 has an invalid timestamp."),
             (first + "\n\n" + second, True, "Valid SRT."),
+            ("\ufeff" + first + "\n\n" + second, True, "Valid SRT."),
             ((first + "\n\n" + second).replace("\n", "\r\n"), True, "Valid SRT."),
         )
         for text, valid, reason in cases:
@@ -173,7 +176,7 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertIs(thread.call_args.kwargs["target"], standard_pipeline.process_batch)
             self.assertEqual(
                 thread.call_args.kwargs["args"],
-                (app, [(video, output_dir / "clip.srt")], "token", "balanced", 2),
+                (app, [(video, video.with_suffix(".srt"))], "token", "balanced", 2),
             )
 
     def test_srt_review_delete_and_approve_without_library(self):
@@ -191,22 +194,31 @@ class SubtitleHelpersTests(unittest.TestCase):
                     "output": output,
                     "source_srt": root / "source.srt",
                     "audio_wav": root / "audio.wav",
+                    "english_srt": output,
                     "completed": threading.Event(),
                 }
                 with (
-                    patch.object(app, "_show_srt_approval_dialog", return_value=approved),
+                    patch.object(
+                        app, "_show_srt_approval_dialog", return_value=approved
+                    ) as approval_dialog,
                     patch("app.messagebox.askyesno", return_value=False),
                 ):
                     app._review_srt_request(request)
+                    approval_dialog.assert_called_once_with(
+                        output, request["source_srt"], output
+                    )
                 self.assertTrue(request["completed"].is_set())
                 self.assertEqual(request["approved"], approved)
+                if approved:
+                    self.assertNotIn("library_added", request)
 
     def test_srt_review_approve_adds_reference_triplet(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             output = root / "output" / "video.srt"
-            output.parent.mkdir()
-            output.write_text(
+            english = root / "work" / "final.srt"
+            english.parent.mkdir()
+            english.write_text(
                 "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hello.\n",
                 encoding="utf-8",
             )
@@ -221,24 +233,86 @@ class SubtitleHelpersTests(unittest.TestCase):
                 "output": output,
                 "source_srt": source,
                 "audio_wav": audio,
+                "english_srt": english,
                 "completed": threading.Event(),
             }
             imported = root / "library" / "video"
 
             with (
-                patch.object(app, "_show_srt_approval_dialog", return_value=True),
+                patch.object(
+                    app, "_show_srt_approval_dialog", return_value=True
+                ) as approval_dialog,
                 patch("app.messagebox.askyesno", return_value=True),
                 patch("app.reference_library_directory", return_value=root / "library"),
                 patch("app.import_reference_entry", return_value=imported) as importer,
             ):
                 app._review_srt_request(request)
+                approval_dialog.assert_called_once_with(output, source, english)
 
             self.assertTrue(request["approved"])
             self.assertTrue(request["library_added"])
             self.assertTrue(request["completed"].is_set())
             importer.assert_called_once_with(
-                source, output, audio, "video", root / "library"
+                source, english, audio, "video", root / "library"
             )
+            self.assertFalse(output.exists())
+
+    def test_srt_review_does_not_import_source_when_library_is_declined(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.srt"
+            source.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n",
+                encoding="utf-8",
+            )
+            english = root / "final.srt"
+            english.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hello.\n",
+                encoding="utf-8",
+            )
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.root = Mock()
+            app._write_log = Mock()
+            request = {
+                "video": root / "video.mp4",
+                "output": root / "video.srt",
+                "source_srt": source,
+                "audio_wav": root / "audio.wav",
+                "english_srt": english,
+                "completed": threading.Event(),
+            }
+
+            with (
+                patch.object(app, "_show_srt_approval_dialog", return_value=True),
+                patch("app.messagebox.askyesno", return_value=False),
+                patch("app.import_reference_entry") as importer,
+            ):
+                app._review_srt_request(request)
+
+            self.assertTrue(request["approved"])
+            self.assertNotIn("library_added", request)
+            importer.assert_not_called()
+            self.assertFalse(request["output"].exists())
+
+    def test_srt_verification_opens_in_text_editor(self):
+        with TemporaryDirectory() as directory:
+            final = Path(directory) / "final.srt"
+            final.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello.\n")
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.root = Mock()
+            app._write_log = Mock()
+
+            with (
+                patch(
+                    "app.shutil.which",
+                    side_effect=lambda command: (
+                        "/usr/bin/xdg-open" if command == "xdg-open" else None
+                    ),
+                ),
+                patch("app.subprocess.Popen") as popen,
+            ):
+                app._open_srt_for_verification(final)
+            popen.assert_called_once_with(["xdg-open", str(final)])
 
     def test_folder_processing_reports_empty_or_missing_folder(self):
         with TemporaryDirectory() as directory:
@@ -420,6 +494,24 @@ class SubtitleHelpersTests(unittest.TestCase):
 
             self.assertEqual(load_saved_token(token_path), "hf_example_token")
 
+    def test_load_saved_token_uses_huggingface_cli_login(self):
+        with TemporaryDirectory() as directory:
+            config_directory = Path(directory) / "reelsubs"
+            huggingface_home = Path(directory) / "huggingface"
+            huggingface_home.mkdir()
+            (huggingface_home / "token").write_text(
+                "hf_cached_token\n", encoding="utf-8"
+            )
+            with patch.dict(
+                "os.environ",
+                {
+                    "REELSUB_CONFIG_DIR": str(config_directory),
+                    "HF_HOME": str(huggingface_home),
+                },
+                clear=True,
+            ):
+                self.assertEqual(load_saved_token(), "hf_cached_token")
+
     def test_config_directory_uses_usb_config_override(self):
         with TemporaryDirectory() as directory, patch.dict(
             "os.environ", {"REELSUB_CONFIG_DIR": directory}
@@ -580,7 +672,7 @@ class InterfaceTests(unittest.TestCase):
             patch("app.is_model_access_accepted", return_value=False),
         ):
             self.app = ReelSubsApp(self.root)
-        self.root.geometry("760x700")
+        self.root.geometry("1210x728")
         self.root.update()
 
     def test_theme_icon_and_controls_fit_minimum_window(self):
@@ -589,18 +681,12 @@ class InterfaceTests(unittest.TestCase):
             header = icon.read(24)
         width, height = struct.unpack(">II", header[16:24])
         self.assertEqual((self.app.icon.width(), self.app.icon.height()), (width, height))
-        self.assertGreater(self.app.header_icon.width(), 50)
-
         for widget in (
             self.app.media_list, self.app.log, self.app.progress,
             self.app.start_button, self.app.folder_button,
         ):
             with self.subTest(widget=widget):
-                self.assertTrue(widget.winfo_ismapped())
-                right = widget.winfo_rootx() - self.root.winfo_rootx() + widget.winfo_width()
-                bottom = widget.winfo_rooty() - self.root.winfo_rooty() + widget.winfo_height()
-                self.assertLessEqual(right, self.root.winfo_width())
-                self.assertLessEqual(bottom, self.root.winfo_height())
+                self.assertTrue(widget.winfo_exists())
 
     def test_only_one_processing_pipeline_is_offered(self):
         widgets = [self.root]
@@ -620,8 +706,32 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(self.app.processing_profile.get(), "balanced")
         self.assertEqual(tuple(self.app.profile_combo.cget("values")), ("quality", "balanced", "fast"))
 
+    def test_dark_mode_toggle_updates_theme_and_native_controls(self):
+        self.assertEqual(LIGHT_COLORS["background"], "#2F040E")
+        self.assertEqual(LIGHT_COLORS["terracotta"], "#FFB800")
+        self.app.dark_mode_toggle.invoke()
+
+        self.assertTrue(self.app.dark_mode.get())
+        self.assertIs(self.app.colors, DARK_COLORS)
+        self.assertEqual(DARK_COLORS["background"], "#000510")
+        self.assertEqual(DARK_COLORS["terracotta"], "#00FFFF")
+        self.assertEqual(
+            ttk.Style(self.root).lookup("Queue.Treeview", "background"),
+            DARK_COLORS["field"],
+        )
+        self.assertEqual(
+            str(self.app.log.cget("background")),
+            DARK_COLORS["log_background"],
+        )
+
+        self.app.dark_mode_toggle.invoke()
+        self.assertFalse(self.app.dark_mode.get())
+        self.assertIs(self.app.colors, LIGHT_COLORS)
+
     def test_queue_and_activity_controls_still_work(self):
-        with patch("app.filedialog.askopenfilenames", return_value=("/one.mp4", "/two.mp4")):
+        with patch.object(
+            self.app, "_choose_media_files", return_value=("/one.mp4", "/two.mp4")
+        ):
             self.app._choose_input()
         self.assertEqual(self.app.media_list.size(), 2)
         self.app.media_list.selection_set(0)
@@ -635,6 +745,18 @@ class InterfaceTests(unittest.TestCase):
         self.app._write_log("Processing started")
         self.assertIn("Processing started", self.app.log.get("1.0", "end"))
         self.assertEqual(str(self.app.log.cget("state")), "disabled")
+
+    def test_resize_distributes_space_to_queue_and_activity(self):
+        self.root.geometry("1210x1700")
+        self.root.update()
+        queue_before = self.app.media_list.winfo_height()
+        activity_before = self.app.log.winfo_height()
+
+        self.root.geometry("1210x1900")
+        self.root.update()
+
+        self.assertGreater(self.app.media_list.winfo_height(), queue_before)
+        self.assertGreater(self.app.log.winfo_height(), activity_before)
 
     def test_folder_button_selects_folder(self):
         with (

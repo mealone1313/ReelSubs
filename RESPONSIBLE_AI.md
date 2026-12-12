@@ -13,7 +13,7 @@ probabilistic: it can be inaccurate, incomplete, biased, or misleading.
 - Do not use model output as the sole basis for high-impact decisions.
 
 ReelSubs pauses after each file and requires the user to approve or delete its
-generated SRT. This control does not replace inspection in a subtitle editor.
+generated SRT. This control does not replace inspection in a text editor.
 
 ## Privacy and consent
 

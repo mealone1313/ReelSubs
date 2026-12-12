@@ -23,19 +23,23 @@ Python version. Run `./launch-usb.sh` on each compatible system; setup may need
 internet access when that system's environment has not been installed yet.
 Keep the drive mounted at a writable location while using the app.
 
+The ReelSubs footer includes a **Dark mode** toggle. It switches the cinematic
+burgundy-and-gold interface to deep navy surfaces with electric blue and
+magenta accents without interrupting the current media queue.
+
 ## What stays on the USB
 
 - `app.py`, `standard_pipeline.py`, the icon, and Python dependency list
+- `RESPONSIBLE_AI.md` with human-oversight, privacy, rights, and acceptable-use guidance
 - The app environment in `venv-*` and the separate WhisperX environment in
   `whisperx-*`
 - Hugging Face, Whisper, and PyTorch caches in `data/cache`
 - Token and model-access settings in `data/config`
 - Temporary extracted audio in `data/tmp`
-- Optional media staging and subtitle output folders in `data/input` and
-  `data/output`
-
-By default, subtitles are saved beside their source media. Choose `data/output`
-in the app if you want output files on the USB instead.
+Approved subtitles are always saved beside their source media. Before approval,
+the verification dialog can open `source.srt` and `final.srt` in the system
+text editor. The files are reloaded and validated before ReelSubs
+asks whether the verified final SRT should be saved.
 
 FFmpeg, Python/Tkinter, graphics drivers, and Ollama/qwen3 are
 computer-level dependencies and are not bundled. The pipeline runs Demucs and
@@ -43,10 +47,12 @@ WhisperX on CPU; speaker diarization uses its own device configuration.
 All media use the same pipeline, which runs WhisperX large-v3 after strong noise
 reduction and Demucs; source-language word alignment does not align English
 words. Non-English speech is translated to English, and Qwen3 polishes the
-English subtitles. Subtitle Edit is optional for manual final review. Translation, speaker
+English subtitles. The system text editor is used for manual final review. Translation, speaker
 labels and timing require human verification. Intermediate files are written
-to a temporary scratch directory and deleted after processing. The final SRT
-is the only processing file retained beside the chosen subtitle output.
+to a temporary scratch directory and deleted after processing. The approved
+final SRT is the only processing file retained beside the source media.
+The source SRT is saved to the reference library only when the user explicitly
+chooses Yes after approval; otherwise it is discarded with the scratch files.
 
 The Hugging Face token is stored on the drive with owner-only permissions where
 the USB filesystem supports Unix permissions. Protect the drive like a secret,
@@ -55,6 +61,10 @@ computer if you cannot protect the token.
 
 The USB must have several gigabytes free for dependencies and model weights.
 Large media files and optional Ollama models can require substantially more.
+
+Review `RESPONSIBLE_AI.md` before distributing the application or publishing
+model-generated subtitles. AI output can be inaccurate or biased, and users
+must have the rights and consent needed to process each recording.
 
 ## Preflight checks
 

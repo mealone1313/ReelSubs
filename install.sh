@@ -85,6 +85,7 @@ cat > "$PROJECT_DIR/launch.sh" <<EOF
 set -euo pipefail
 cd "$PROJECT_DIR"
 export REELSUB_WHISPERX="$PROJECT_DIR/whisperx-venv/bin/whisperx"
+export TORCH_HOME="\${TORCH_HOME:-$HOME/.cache/torch}"
 STARTED_OLLAMA=""
 if command -v ollama >/dev/null 2>&1 && ! pgrep -x ollama >/dev/null 2>&1; then
   if systemctl --user cat ollama.service >/dev/null 2>&1; then

@@ -10,6 +10,7 @@ cp "$SCRIPT_DIR/app.py" "$SCRIPT_DIR/standard_pipeline.py" "$SCRIPT_DIR/requirem
 cp "$SCRIPT_DIR/icons/reelsubs.png" "$USB_DIR/icons/reelsubs.png"
 cp "$SCRIPT_DIR/setup-usb.sh" "$SCRIPT_DIR/launch-usb.sh" "$USB_DIR/"
 cp "$SCRIPT_DIR/README-usb.md" "$USB_DIR/README.md"
+cp "$SCRIPT_DIR/RESPONSIBLE_AI.md" "$USB_DIR/RESPONSIBLE_AI.md"
 cp "$SCRIPT_DIR/LICENSE" "$USB_DIR/LICENSE"
 chmod 755 "$USB_DIR/setup-usb.sh" "$USB_DIR/launch-usb.sh"
 

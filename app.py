@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 import wave
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -19,18 +20,88 @@ from typing import Any
 SRT_TIMESTAMP_PATTERN = re.compile(
     r"^\d{2}:\d{2}:\d{2},\d{3}\s-->\s\d{2}:\d{2}:\d{2},\d{3}$"
 )
-
-COLORS = {
-    "background": "#511b19",
-    "panel": "#381715",
-    "field": "#211512",
-    "cream": "#ffe5b5",
-    "muted": "#d9b795",
-    "gold": "#e9a048",
-    "gold_hover": "#f4b65f",
-    "border": "#a46138",
-    "disabled": "#9b7460",
+UI_ZOOM = 1.0
+MEDIA_EXTENSIONS = {
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v",
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
 }
+
+LIGHT_COLORS = {
+    "background": "#2F040E",
+    "panel": "#4E1B1D",
+    "panel_accent": "#6B3338",
+    "field": "#120305",
+    "text": "#FFFFD3",
+    "text_on_accent": "#2F040E",
+    "muted": "#FFD8A8",
+    "terracotta": "#FFB800",
+    "amber": "#FF69B4",
+    "highlight": "#FFD700",
+    "border": "#8D4C32",
+    "disabled": "#A47768",
+    "log_background": "#120305",
+    "log_text": "#FFD8A8",
+}
+
+DARK_COLORS = {
+    "background": "#000510",
+    "panel": "#1F1F2E",
+    "panel_accent": "#00BFFF",
+    "field": "#0B1020",
+    "text": "#ADD8E6",
+    "text_on_accent": "#000510",
+    "muted": "#85AAB7",
+    "terracotta": "#00FFFF",
+    "amber": "#FF1493",
+    "highlight": "#00BFFF",
+    "border": "#3B4561",
+    "disabled": "#61717C",
+    "log_background": "#050917",
+    "log_text": "#ADD8E6",
+}
+
+
+class MediaQueue(ttk.Treeview):
+    def __init__(self, parent: tk.Misc) -> None:
+        super().__init__(
+            parent,
+            columns=("file", "status"),
+            displaycolumns=("file", "status"),
+            show="",
+            selectmode="extended",
+            style="Queue.Treeview",
+        )
+        self.column("file", minwidth=260, stretch=True)
+        self.column("status", width=100, minwidth=90, stretch=False, anchor="center")
+
+    def insert(self, index: Any, text: str) -> str:
+        del index
+        return super().insert("", "end", values=(text, "READY"))
+
+    def size(self) -> int:
+        return len(self.get_children())
+
+    def curselection(self) -> tuple[int, ...]:
+        selected = set(self.selection())
+        return tuple(
+            index
+            for index, item in enumerate(self.get_children())
+            if item in selected
+        )
+
+    def selection_set(self, index: int) -> None:
+        super().selection_set(self.get_children()[index])
+
+    def delete(self, first: Any, last: Any | None = None) -> None:
+        items = list(self.get_children())
+        if last == "end":
+            if items:
+                super().delete(*items)
+            return
+        super().delete(items[int(first)])
+
+    def get(self, index: int) -> str:
+        return str(self.item(self.get_children()[index], "values")[0])
 
 
 def format_srt_time(seconds: float) -> str:
@@ -77,7 +148,7 @@ def build_srt(
 
 
 def validate_srt(text: str) -> tuple[bool, str]:
-    text = text.strip()
+    text = text.lstrip("\ufeff").strip()
     if not text:
         return False, "Subtitle file is empty."
 
@@ -251,12 +322,32 @@ def config_directory() -> Path:
 
 
 def load_saved_token(token_path: Path | None = None) -> str:
-    if token_path is None:
-        token_path = config_directory() / "huggingface_token"
-    try:
-        return token_path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        return ""
+    if token_path is not None:
+        try:
+            return token_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return ""
+
+    token_paths = [config_directory() / "huggingface_token"]
+    for environment_variable in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        token = os.environ.get(environment_variable, "").strip()
+        if token:
+            return token
+    hf_home = os.environ.get("HF_HOME")
+    token_paths.append(
+        Path(hf_home).expanduser() / "token"
+        if hf_home
+        else Path.home() / ".cache" / "huggingface" / "token"
+    )
+
+    for token_path in token_paths:
+        try:
+            token = token_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        if token:
+            return token
+    return ""
 
 
 def is_model_access_accepted(
@@ -543,16 +634,21 @@ def ensure_pyannote_checkpoint_compatibility() -> None:
 class ReelSubsApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
+        current_scaling = self.root.tk.call("tk", "scaling")
+        if isinstance(current_scaling, (int, float, str)):
+            self.root.tk.call("tk", "scaling", float(current_scaling) * UI_ZOOM)
         self.root.title("ReelSubs")
         self.icon = tk.PhotoImage(file=Path(__file__).parent / "icons" / "reelsubs.png")
         self.root.iconphoto(True, self.icon)
-        self.root.minsize(760, 700)
-        self.root.geometry("920x820")
+        self.root.minsize(1000, 700)
+        self.root.geometry("1210x728")
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.video_paths: list[Path] = []
         self.output_directory = tk.StringVar()
         self.processing_profile = tk.StringVar(value="balanced")
         self.parallel_queue_mode = tk.BooleanVar(value=False)
+        self.dark_mode = tk.BooleanVar(value=False)
+        self.colors = LIGHT_COLORS
         self.token = tk.StringVar(value=load_saved_token())
         self.model_access_accepted = tk.BooleanVar(
             value=is_model_access_accepted()
@@ -563,173 +659,411 @@ class ReelSubsApp:
         self.root.after(100, self._drain_events)
 
     def _configure_theme(self) -> None:
-        self.root.configure(background=COLORS["background"])
-        self.root.option_add("*TCombobox*Listbox.background", COLORS["field"])
-        self.root.option_add("*TCombobox*Listbox.foreground", COLORS["cream"])
-        self.root.option_add("*TCombobox*Listbox.selectBackground", COLORS["gold"])
-        self.root.option_add("*TCombobox*Listbox.selectForeground", COLORS["field"])
+        colors = self.colors
+        self.root.configure(background=colors["background"])
+        self.root.option_add("*TCombobox*Listbox.background", colors["field"])
+        self.root.option_add("*TCombobox*Listbox.foreground", colors["text"])
+        self.root.option_add(
+            "*TCombobox*Listbox.selectBackground", colors["panel_accent"]
+        )
+        self.root.option_add("*TCombobox*Listbox.selectForeground", colors["text"])
 
         style = ttk.Style(self.root)
         style.theme_use("clam")
-        style.configure(".", font=("TkDefaultFont", 10))
-        style.configure("TFrame", background=COLORS["background"])
-        style.configure("Panel.TFrame", background=COLORS["panel"])
-        style.configure("TLabel", background=COLORS["background"], foreground=COLORS["cream"])
+        style.configure(".", font=self.fonts["body"])
+        style.configure("TFrame", background=colors["background"])
+        style.configure("Panel.TFrame", background=colors["panel"])
         style.configure(
-            "Title.TLabel", font=("TkDefaultFont", 25, "bold"), foreground=COLORS["cream"]
+            "Card.TFrame",
+            background=colors["panel"],
+            bordercolor=colors["border"],
+            lightcolor=colors["panel"],
+            darkcolor=colors["border"],
+            relief="solid",
+            borderwidth=1,
         )
-        style.configure("Subtitle.TLabel", foreground=COLORS["muted"])
+        style.configure(
+            "BrandMark.TFrame",
+            background=colors["panel"],
+            bordercolor=colors["terracotta"],
+            lightcolor=colors["terracotta"],
+            darkcolor=colors["terracotta"],
+            relief="solid",
+            borderwidth=2,
+        )
+        style.configure(
+            "BrandMark.TLabel",
+            background=colors["panel"],
+            foreground=colors["terracotta"],
+            font=self.fonts["brand"],
+            anchor="center",
+            padding=(18, 12),
+        )
+        style.configure(
+            "TLabel", background=colors["background"], foreground=colors["text"]
+        )
+        style.configure(
+            "Title.TLabel",
+            font=self.fonts["title"],
+            foreground=colors["text"],
+        )
+        style.configure(
+            "Subtitle.TLabel",
+            foreground=colors["terracotta"],
+            font=self.fonts["body"],
+        )
+        style.configure(
+            "Tagline.TLabel",
+            foreground=colors["muted"],
+            font=self.fonts["body"],
+        )
         style.configure(
             "Section.TLabel",
-            background=COLORS["panel"],
-            foreground=COLORS["gold"],
-            font=("TkDefaultFont", 11, "bold"),
+            background=colors["panel"],
+            foreground=colors["terracotta"],
+            font=self.fonts["card_heading"],
         )
-        style.configure("Panel.TLabel", background=COLORS["panel"], foreground=COLORS["cream"])
-        style.configure("Hint.TLabel", background=COLORS["panel"], foreground=COLORS["muted"])
         style.configure(
-            "TButton", background=COLORS["panel"], foreground=COLORS["cream"],
-            bordercolor=COLORS["border"], lightcolor=COLORS["panel"],
-            darkcolor=COLORS["panel"], padding=(12, 7),
+            "Panel.TLabel",
+            background=colors["panel"],
+            foreground=colors["text"],
+            font=self.fonts["body"],
+        )
+        style.configure(
+            "Hint.TLabel",
+            background=colors["panel"],
+            foreground=colors["muted"],
+            font=self.fonts["body"],
+        )
+        style.configure(
+            "TButton",
+            background=colors["panel"],
+            foreground=colors["text"],
+            bordercolor=colors["border"],
+            lightcolor=colors["panel"],
+            darkcolor=colors["border"],
+            padding=(15, 9),
+            font=self.fonts["controls"],
         )
         style.map(
             "TButton",
-            background=[("disabled", COLORS["panel"]), ("active", COLORS["background"])],
-            foreground=[("disabled", COLORS["disabled"])],
+            background=[
+                ("disabled", colors["panel_accent"]),
+                ("pressed", colors["panel_accent"]),
+                ("active", colors["panel_accent"]),
+            ],
+            foreground=[("disabled", colors["disabled"])],
         )
         style.configure(
-            "Accent.TButton", background=COLORS["gold"], foreground=COLORS["field"],
-            bordercolor=COLORS["gold"], lightcolor=COLORS["gold"],
-            darkcolor=COLORS["gold"], font=("TkDefaultFont", 10, "bold"),
-            padding=(18, 9),
+            "Accent.TButton",
+            background=colors["terracotta"],
+            foreground=colors["text_on_accent"],
+            bordercolor=colors["terracotta"],
+            lightcolor=colors["terracotta"],
+            darkcolor=colors["terracotta"],
+            font=self.fonts["controls"],
+            padding=(22, 11),
         )
         style.map(
             "Accent.TButton",
-            background=[("disabled", COLORS["border"]), ("active", COLORS["gold_hover"])],
-            foreground=[("disabled", COLORS["panel"]), ("!disabled", COLORS["field"])],
+            background=[
+                ("disabled", colors["border"]),
+                ("pressed", colors["terracotta"]),
+                ("active", colors["amber"]),
+            ],
+            foreground=[
+                ("disabled", colors["panel"]),
+                ("!disabled", colors["text_on_accent"]),
+            ],
         )
         style.configure(
-            "TEntry", fieldbackground=COLORS["field"], foreground=COLORS["cream"],
-            insertcolor=COLORS["cream"], bordercolor=COLORS["border"], padding=6,
+            "TEntry",
+            fieldbackground=colors["field"],
+            foreground=colors["text"],
+            insertcolor=colors["text"],
+            bordercolor=colors["border"],
+            lightcolor=colors["field"],
+            darkcolor=colors["border"],
+            padding=9,
+            font=self.fonts["body"],
         )
         style.configure(
-            "TCombobox", fieldbackground=COLORS["field"], foreground=COLORS["cream"],
-            background=COLORS["panel"], arrowcolor=COLORS["gold"],
-            bordercolor=COLORS["border"], padding=5,
+            "TCombobox",
+            fieldbackground=colors["field"],
+            foreground=colors["text"],
+            background=colors["panel"],
+            arrowcolor=colors["terracotta"],
+            bordercolor=colors["border"],
+            padding=8,
+            font=self.fonts["body"],
         )
         style.map(
             "TCombobox",
-            fieldbackground=[("readonly", COLORS["field"])],
-            foreground=[("readonly", COLORS["cream"])],
-            selectbackground=[("readonly", COLORS["field"])],
-            selectforeground=[("readonly", COLORS["cream"])],
+            fieldbackground=[("readonly", colors["field"])],
+            foreground=[("readonly", colors["text"])],
+            selectbackground=[("readonly", colors["field"])],
+            selectforeground=[("readonly", colors["text"])],
         )
         style.configure(
-            "TCheckbutton", background=COLORS["panel"], foreground=COLORS["cream"],
-            indicatorbackground=COLORS["field"], indicatorcolor=COLORS["gold"],
+            "TCheckbutton",
+            background=colors["panel"],
+            foreground=colors["text"],
+            indicatorbackground=colors["field"],
+            indicatorcolor=colors["terracotta"],
+            font=self.fonts["controls"],
         )
         style.map(
             "TCheckbutton",
-            background=[("active", COLORS["panel"])],
-            foreground=[("disabled", COLORS["disabled"])],
-            indicatorbackground=[("selected", COLORS["gold"]), ("!selected", COLORS["field"])],
-            indicatorcolor=[("selected", COLORS["field"])],
+            background=[("active", colors["panel"])],
+            foreground=[("disabled", colors["disabled"])],
+            indicatorbackground=[
+                ("selected", colors["terracotta"]),
+                ("!selected", colors["field"]),
+            ],
+            indicatorcolor=[
+                ("selected", colors["text_on_accent"]),
+                ("!selected", colors["terracotta"]),
+            ],
         )
         style.configure(
-            "Horizontal.TProgressbar", troughcolor=COLORS["field"],
-            background=COLORS["gold"], bordercolor=COLORS["panel"],
-            lightcolor=COLORS["gold"], darkcolor=COLORS["gold"],
-        )
-        style.configure(
-            "Vertical.TScrollbar", background=COLORS["border"],
-            troughcolor=COLORS["field"], arrowcolor=COLORS["cream"],
-            bordercolor=COLORS["field"], lightcolor=COLORS["border"],
-            darkcolor=COLORS["border"],
+            "Footer.TCheckbutton",
+            background=colors["background"],
+            foreground=colors["muted"],
+            indicatorbackground=colors["field"],
+            indicatorcolor=colors["terracotta"],
+            font=self.fonts["controls"],
         )
         style.map(
-            "Vertical.TScrollbar", background=[("active", COLORS["gold"])],
-            lightcolor=[("active", COLORS["gold"])], darkcolor=[("active", COLORS["gold"])],
+            "Footer.TCheckbutton",
+            background=[
+                ("active", colors["background"]),
+                ("!active", colors["background"]),
+            ],
+            foreground=[("disabled", colors["disabled"])],
+            indicatorbackground=[
+                ("selected", colors["terracotta"]),
+                ("!selected", colors["field"]),
+            ],
+            indicatorcolor=[
+                ("selected", colors["text_on_accent"]),
+                ("!selected", colors["terracotta"]),
+            ],
+        )
+        style.configure(
+            "Horizontal.TProgressbar",
+            troughcolor=colors["panel_accent"],
+            background=colors["amber"],
+            bordercolor=colors["border"],
+            lightcolor=colors["highlight"],
+            darkcolor=colors["terracotta"],
+        )
+        style.configure(
+            "Queue.Treeview",
+            background=colors["field"],
+            fieldbackground=colors["field"],
+            foreground=colors["text"],
+            bordercolor=colors["border"],
+            lightcolor=colors["field"],
+            darkcolor=colors["border"],
+            rowheight=28,
+            font=self.fonts["body"],
+        )
+        style.map(
+            "Queue.Treeview",
+            background=[("selected", colors["panel_accent"])],
+            foreground=[("selected", colors["text"])],
+        )
+        style.configure(
+            "Vertical.TScrollbar",
+            background=colors["border"],
+            troughcolor=colors["field"],
+            arrowcolor=colors["text"],
+            bordercolor=colors["border"],
+            lightcolor=colors["panel"],
+            darkcolor=colors["border"],
+        )
+        style.map(
+            "Vertical.TScrollbar",
+            background=[("active", colors["terracotta"])],
+            lightcolor=[("active", colors["amber"])],
+            darkcolor=[("active", colors["terracotta"])],
         )
 
-    def _build_ui(self) -> None:
+        self._apply_native_widget_theme()
+
+    def _apply_native_widget_theme(self) -> None:
+        colors = self.colors
+        if hasattr(self, "content_scroll"):
+            self.content_scroll.configure(background=colors["background"])
+        if hasattr(self, "media_list"):
+            self.media_list.tag_configure("ready", foreground=colors["terracotta"])
+        if hasattr(self, "log"):
+            self.log.configure(
+                background=colors["log_background"],
+                foreground=colors["log_text"],
+                insertbackground=colors["log_text"],
+                selectbackground=colors["amber"],
+                selectforeground=colors["text"],
+                highlightbackground=colors["border"],
+                highlightcolor=colors["highlight"],
+            )
+
+    def _toggle_dark_mode(self) -> None:
+        self.colors = DARK_COLORS if self.dark_mode.get() else LIGHT_COLORS
         self._configure_theme()
-        frame = ttk.Frame(self.root, padding=(22, 16))
-        frame.pack(fill="both", expand=True)
+
+    def _build_ui(self) -> None:
+        self.fonts = {
+            "body": tkfont.Font(
+                self.root, family="Liberation Sans", size=13
+            ),
+            "controls": tkfont.Font(
+                self.root, family="Liberation Sans", size=13, weight="bold"
+            ),
+            "card_heading": tkfont.Font(
+                self.root, family="Liberation Sans", size=14, weight="bold"
+            ),
+            "table_heading": tkfont.Font(
+                self.root, family="Liberation Sans", size=12, weight="bold"
+            ),
+            "title": tkfont.Font(
+                self.root, family="Liberation Sans", size=27, weight="bold"
+            ),
+            "page_heading": tkfont.Font(
+                self.root, family="Liberation Sans", size=26, weight="bold"
+            ),
+            "brand": tkfont.Font(
+                self.root, family="Liberation Sans", size=21, weight="bold"
+            ),
+            "fixed": tkfont.Font(
+                self.root, family="Liberation Mono", size=13
+            ),
+            "file_picker": tkfont.Font(
+                self.root, family="Liberation Sans", size=18, weight="bold"
+            ),
+        }
+        self._configure_theme()
+        shell = ttk.Frame(self.root)
+        shell.pack(fill="both", expand=True)
+        shell.columnconfigure(0, weight=1)
+        shell.rowconfigure(0, weight=1)
+        content_scroll = tk.Canvas(
+            shell,
+            background=self.colors["background"],
+            highlightthickness=0,
+            borderwidth=0,
+        )
+        content_scroll.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            shell, orient="vertical", command=content_scroll.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        horizontal_scrollbar = ttk.Scrollbar(
+            shell, orient="horizontal", command=content_scroll.xview
+        )
+        horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
+        content_scroll.configure(
+            yscrollcommand=scrollbar.set,
+            xscrollcommand=horizontal_scrollbar.set,
+        )
+        self.content_scroll = content_scroll
+        frame = ttk.Frame(content_scroll, padding=(28, 20))
+        content_window = content_scroll.create_window(0, 0, anchor="nw", window=frame)
+
+        def update_scroll_region(_event: tk.Event | None = None) -> None:
+            content_width = max(
+                frame.winfo_reqwidth(), content_scroll.winfo_width()
+            )
+            content_height = max(
+                frame.winfo_reqheight(), content_scroll.winfo_height()
+            )
+            content_scroll.itemconfigure(
+                content_window, width=content_width, height=content_height
+            )
+            content_scroll.configure(scrollregion=(0, 0, content_width, content_height))
+
+        def scroll_content(event: tk.Event) -> None:
+            direction = -1 if event.delta > 0 else 1
+            content_scroll.yview_scroll(direction, "units")
+
+        frame.bind("<Configure>", update_scroll_region)
+        content_scroll.bind("<Configure>", update_scroll_region)
+        content_scroll.bind_all("<MouseWheel>", scroll_content)
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(1, weight=3)
+        frame.rowconfigure(1, weight=1)
         frame.rowconfigure(3, weight=2)
 
         header = ttk.Frame(frame)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         header.columnconfigure(1, weight=1)
-        self.header_icon = self.icon.subsample(15, 15)
-        ttk.Label(header, image=self.header_icon).grid(row=0, column=0, rowspan=2, padx=(0, 14))
+        brand_mark = ttk.Frame(header, style="BrandMark.TFrame")
+        brand_mark.grid(row=0, column=0, rowspan=3, padx=(0, 15), sticky="w")
+        ttk.Label(brand_mark, text="R•", style="BrandMark.TLabel").pack()
+        ttk.Label(
+            header,
+            text="SPEAKER-LABELED SUBTITLES",
+            style="Subtitle.TLabel",
+        ).grid(row=0, column=1, sticky="sw")
         ttk.Label(header, text="ReelSubs", style="Title.TLabel").grid(
-            row=0, column=1, sticky="sw"
+            row=1, column=1, sticky="w"
         )
         ttk.Label(
-            header, text="SPEAKER-LABELED SUBTITLES",
-            style="Subtitle.TLabel",
-        ).grid(row=1, column=1, sticky="nw", pady=(2, 0))
+            header,
+            text=(
+                "Transcribe, identify speakers, and prepare polished English "
+                "subtitles."
+            ),
+            style="Tagline.TLabel",
+        ).grid(row=2, column=1, sticky="nw", pady=(4, 0))
 
-        queue_frame = ttk.Frame(frame, style="Panel.TFrame", padding=14)
-        queue_frame.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
-        queue_frame.columnconfigure(0, weight=1)
-        queue_frame.rowconfigure(1, weight=1)
-        queue_header = ttk.Frame(queue_frame, style="Panel.TFrame")
-        queue_header.grid(row=0, column=0, sticky="ew", pady=(0, 9))
+        queue_content = ttk.Frame(frame, style="Card.TFrame", padding=12)
+        queue_content.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
+        queue_content.columnconfigure(0, weight=1)
+        queue_content.rowconfigure(2, weight=1)
+        queue_header = ttk.Frame(queue_content, style="Panel.TFrame")
+        queue_header.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         queue_header.columnconfigure(0, weight=1)
-        ttk.Label(queue_header, text="01  /  MEDIA QUEUE", style="Section.TLabel").grid(
-            row=0, column=0, sticky="w"
-        )
-        ttk.Button(queue_header, text="Add files…", command=self._choose_input).grid(
-            row=0, column=1, padx=(8, 0)
-        )
-        ttk.Button(queue_header, text="Remove selected", command=self._remove_selected).grid(
-            row=0, column=2, padx=(8, 0)
-        )
-        ttk.Button(queue_header, text="Clear list", command=self._clear_list).grid(
-            row=0, column=3, padx=(8, 0)
-        )
-        queue_list = ttk.Frame(queue_frame, style="Panel.TFrame")
-        queue_list.grid(row=1, column=0, sticky="nsew")
+        ttk.Label(
+            queue_header, text="01 / MEDIA QUEUE", style="Section.TLabel"
+        ).grid(row=0, column=0, sticky="w")
+        queue_actions = ttk.Frame(queue_content, style="Panel.TFrame")
+        queue_actions.grid(row=1, column=0, sticky="w", pady=(0, 8))
+        ttk.Button(
+            queue_actions, text="+ Add files", command=self._choose_input
+        ).grid(row=0, column=0, padx=(0, 8))
+        ttk.Button(
+            queue_actions,
+            text="Remove selected",
+            command=self._remove_selected,
+        ).grid(row=0, column=1, padx=(0, 8))
+        ttk.Button(
+            queue_actions, text="Clear list", command=self._clear_list
+        ).grid(row=0, column=2)
+        queue_list = ttk.Frame(queue_content, style="Panel.TFrame")
+        queue_list.grid(row=2, column=0, sticky="nsew")
         queue_list.columnconfigure(0, weight=1)
         queue_list.rowconfigure(0, weight=1)
-        self.media_list = tk.Listbox(
-            queue_list, height=4, selectmode=tk.EXTENDED, exportselection=False,
-            background=COLORS["field"], foreground=COLORS["cream"],
-            selectbackground=COLORS["gold"], selectforeground=COLORS["field"],
-            highlightthickness=1, highlightbackground=COLORS["border"],
-            highlightcolor=COLORS["gold"], borderwidth=0,
-            activestyle="dotbox", font=("TkDefaultFont", 10),
-        )
+        self.media_list = MediaQueue(queue_list)
+        self.media_list.configure(height=2)
         self.media_list.grid(row=0, column=0, sticky="nsew")
         queue_scroll = ttk.Scrollbar(queue_list, orient="vertical", command=self.media_list.yview)
         queue_scroll.grid(row=0, column=1, sticky="ns")
         self.media_list.configure(yscrollcommand=queue_scroll.set)
 
-        settings = ttk.Frame(frame, style="Panel.TFrame", padding=14)
+        settings = ttk.Frame(frame, style="Card.TFrame", padding=12)
         settings.grid(row=2, column=0, sticky="ew", pady=(0, 10))
         settings.columnconfigure(1, weight=1)
+        settings.columnconfigure(3, weight=1)
         ttk.Label(settings, text="02  /  SUBTITLE SETTINGS", style="Section.TLabel").grid(
-            row=0, column=0, columnspan=3, sticky="w", pady=(0, 8)
-        )
-        ttk.Label(settings, text="Save subtitles in", style="Panel.TLabel").grid(
-            row=1, column=0, sticky="w", pady=4
-        )
-        ttk.Entry(settings, textvariable=self.output_directory).grid(
-            row=1, column=1, sticky="ew", padx=12
-        )
-        ttk.Button(settings, text="Browse…", command=self._choose_output).grid(
-            row=1, column=2
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 6)
         )
         ttk.Label(
-            settings, text="Leave blank to save each SRT beside its media file.",
+            settings,
+            text="Approved final SRT files are always saved beside the source media.",
             style="Hint.TLabel",
-        ).grid(row=2, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 4))
-
+        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 2))
         ttk.Label(settings, text="Processing profile", style="Panel.TLabel").grid(
-            row=3, column=0, sticky="w", pady=4
+            row=2, column=0, sticky="w", pady=2
         )
         self.profile_combo = ttk.Combobox(
             settings,
@@ -737,49 +1071,36 @@ class ReelSubsApp:
             state="readonly",
             values=("quality", "balanced", "fast"),
         )
-        self.profile_combo.grid(row=3, column=1, sticky="w", padx=12)
+        self.profile_combo.grid(row=2, column=1, sticky="w", padx=(12, 8))
         self.profile_combo.current(1)
         ttk.Label(
             settings,
             text="Quality = slower; Fast = skips polish stage.",
             style="Hint.TLabel",
-        ).grid(row=4, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 4))
-
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 2))
         ttk.Checkbutton(
             settings,
             text="Enable 2-worker parallel queue mode (experimental)",
             variable=self.parallel_queue_mode,
-        ).grid(row=5, column=1, columnspan=2, sticky="w", padx=12, pady=(0, 4))
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 4))
 
         ttk.Label(settings, text="Hugging Face token", style="Panel.TLabel").grid(
-            row=6, column=0, sticky="w", pady=4
+            row=2, column=2, sticky="w", padx=(12, 0), pady=2
         )
         ttk.Entry(settings, textvariable=self.token, show="•").grid(
-            row=6, column=1, sticky="ew", padx=12
+            row=2, column=3, sticky="ew", padx=(12, 0)
         )
-        ttk.Checkbutton(
+        ttk.Label(
             settings,
-            text="I have accepted the pyannote model conditions on Hugging Face",
-            variable=self.model_access_accepted,
-            command=self._save_model_access_acceptance,
-        ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        ttk.Label(
-            settings, text="WhisperX large-v3 transcription and English subtitles.",
-            style="Hint.TLabel",
-        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        ttk.Separator(settings, orient="horizontal").grid(
-            row=9, column=0, columnspan=3, sticky="ew", pady=10
-        )
-        ttk.Label(
-            settings, text="Human-verified reference SRT library",
+            text="Human-verified reference SRT library",
             style="Section.TLabel",
-        ).grid(row=10, column=0, columnspan=3, sticky="w")
+        ).grid(row=3, column=2, columnspan=2, sticky="w", padx=(12, 0))
         ttk.Label(
             settings, textvariable=self.reference_library_count,
             style="Hint.TLabel",
-        ).grid(row=11, column=0, columnspan=3, sticky="w", pady=(2, 6))
+        ).grid(row=4, column=2, columnspan=2, sticky="w", padx=(12, 0), pady=(0, 2))
         reference_actions = ttk.Frame(settings, style="Panel.TFrame")
-        reference_actions.grid(row=12, column=0, columnspan=3, sticky="w")
+        reference_actions.grid(row=5, column=2, columnspan=2, sticky="w", padx=(12, 0))
         ttk.Button(
             reference_actions,
             text="Import source + English SRT…",
@@ -791,7 +1112,17 @@ class ReelSubsApp:
             command=self._open_reference_library,
         ).grid(row=0, column=1, padx=(8, 0))
 
-        activity = ttk.Frame(frame, style="Panel.TFrame", padding=14)
+        ttk.Checkbutton(
+            settings,
+            text="I have accepted the pyannote model conditions on Hugging Face",
+            variable=self.model_access_accepted,
+            command=self._save_model_access_acceptance,
+        ).grid(row=5, column=0, columnspan=2, sticky="w")
+        ttk.Label(
+            settings, text="WhisperX large-v3 transcription and English subtitles.",
+            style="Hint.TLabel",
+        ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        activity = ttk.Frame(frame, style="Card.TFrame", padding=12)
         activity.grid(row=3, column=0, sticky="nsew")
         activity.columnconfigure(0, weight=1)
         activity.rowconfigure(1, weight=1)
@@ -799,12 +1130,15 @@ class ReelSubsApp:
             row=0, column=0, sticky="w", pady=(0, 8)
         )
         self.log = tk.Text(
-            activity, height=4, wrap="word", state="disabled",
-            background=COLORS["field"], foreground=COLORS["cream"],
-            insertbackground=COLORS["cream"], selectbackground=COLORS["gold"],
-            selectforeground=COLORS["field"], highlightthickness=1,
-            highlightbackground=COLORS["border"], highlightcolor=COLORS["gold"],
-            borderwidth=0, padx=8, pady=6, font=("TkDefaultFont", 10),
+            activity, height=3, wrap="word", state="disabled",
+            background=self.colors["log_background"],
+            foreground=self.colors["log_text"],
+            insertbackground=self.colors["log_text"],
+            selectbackground=self.colors["amber"],
+            selectforeground=self.colors["text"], highlightthickness=1,
+            highlightbackground=self.colors["border"],
+            highlightcolor=self.colors["highlight"],
+            borderwidth=0, padx=14, pady=10, font=self.fonts["body"],
         )
         self.log.grid(row=1, column=0, sticky="nsew")
         log_scroll = ttk.Scrollbar(activity, orient="vertical", command=self.log.yview)
@@ -815,33 +1149,195 @@ class ReelSubsApp:
         footer.grid(row=4, column=0, sticky="ew", pady=(12, 0))
         footer.columnconfigure(0, weight=1)
         self.progress = ttk.Progressbar(footer, mode="indeterminate")
-        self.progress.grid(row=0, column=0, sticky="ew", padx=(0, 18))
+        self.progress.grid(row=0, column=0, sticky="ew", padx=(0, 14))
         self.start_button = ttk.Button(
-            footer, text="Process media queue", command=self._start, style="Accent.TButton"
+            footer,
+            text="▶ Process media queue",
+            command=self._start,
+            style="Accent.TButton",
         )
         self.start_button.grid(row=0, column=1, sticky="e")
         self.folder_button = ttk.Button(
             footer, text="Process MP4 folder…", command=self._choose_folder
         )
         self.folder_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
-
-    def _choose_input(self) -> None:
-        selected = filedialog.askopenfilenames(
-            title="Add media files",
-            filetypes=(
-                (
-                    "Media files",
-                    "*.mp4 *.mkv *.mov *.avi *.webm *.m4v "
-                    "*.mp3 *.wav *.m4a *.aac *.flac *.ogg *.opus *.wma",
-                ),
-                ("All files", "*"),
-            ),
+        self.dark_mode_toggle = ttk.Checkbutton(
+            footer,
+            text="Dark mode",
+            variable=self.dark_mode,
+            command=self._toggle_dark_mode,
+            style="Footer.TCheckbutton",
         )
+        self.dark_mode_toggle.grid(
+            row=1, column=0, columnspan=3, sticky="e", pady=(8, 0)
+        )
+    def _choose_input(self) -> None:
+        selected = self._choose_media_files()
         for path in selected:
             video = Path(path)
             if video not in self.video_paths:
                 self.video_paths.append(video)
                 self.media_list.insert("end", str(video))
+
+    def _choose_media_files(self) -> tuple[str, ...]:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Add media files")
+        dialog.transient(self.root)
+        dialog.geometry("1100x700")
+        dialog.minsize(900, 550)
+        dialog.configure(background=self.colors["background"])
+        selected_files: list[str] = []
+        current_directory = Path.home()
+
+        content = ttk.Frame(dialog, style="Panel.TFrame", padding=18)
+        content.pack(fill="both", expand=True)
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(2, weight=1)
+
+        path_value = tk.StringVar(value=str(current_directory))
+        path_entry = tk.Entry(
+            content,
+            textvariable=path_value,
+            font=self.fonts["file_picker"],
+            background=self.colors["field"],
+            foreground=self.colors["text"],
+            insertbackground=self.colors["text"],
+            highlightbackground=self.colors["border"],
+            highlightcolor=self.colors["terracotta"],
+            relief="flat",
+            borderwidth=6,
+        )
+        path_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        ttk.Button(
+            content,
+            text="Open",
+            command=lambda: populate(Path(path_value.get()).expanduser()),
+        ).grid(row=0, column=1)
+        navigation = ttk.Frame(content, style="Panel.TFrame")
+        navigation.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 10))
+        ttk.Button(
+            navigation,
+            text="Up",
+            command=lambda: populate(current_directory.parent),
+        ).grid(row=0, column=0)
+        ttk.Button(
+            navigation,
+            text="Home",
+            command=lambda: populate(Path.home()),
+        ).grid(row=0, column=1, padx=(10, 0))
+
+        tree_frame = ttk.Frame(content, style="Panel.TFrame")
+        tree_frame.grid(row=2, column=0, columnspan=2, sticky="nsew")
+        tree_frame.columnconfigure(0, weight=1)
+        tree_frame.rowconfigure(0, weight=1)
+        tree = ttk.Treeview(
+            tree_frame,
+            columns=("name",),
+            show="headings",
+            selectmode="extended",
+            style="FilePicker.Treeview",
+        )
+        tree.heading("name", text="Name")
+        tree.column("name", stretch=True)
+        tree.grid(row=0, column=0, sticky="nsew")
+        tree_scroll = ttk.Scrollbar(
+            tree_frame, orient="vertical", command=tree.yview
+        )
+        tree_scroll.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=tree_scroll.set)
+
+        style = ttk.Style(dialog)
+        style.configure(
+            "FilePicker.Treeview",
+            background=self.colors["field"],
+            fieldbackground=self.colors["field"],
+            foreground=self.colors["text"],
+            bordercolor=self.colors["border"],
+            rowheight=48,
+            font=self.fonts["file_picker"],
+        )
+        style.configure(
+            "FilePicker.Treeview.Heading",
+            background=self.colors["panel_accent"],
+            foreground=self.colors["text"],
+            font=self.fonts["file_picker"],
+        )
+        style.map(
+            "FilePicker.Treeview",
+            background=[("selected", self.colors["terracotta"])],
+            foreground=[("selected", self.colors["text_on_accent"])],
+        )
+        tree.tag_configure(
+            "file",
+            font=self.fonts["file_picker"],
+            foreground=self.colors["text"],
+        )
+        tree.tag_configure(
+            "selected_file",
+            font=self.fonts["file_picker"],
+            foreground=self.colors["text_on_accent"],
+        )
+
+        def populate(directory: Path) -> None:
+            nonlocal current_directory
+            if not directory.is_dir():
+                messagebox.showerror(
+                    "Folder not found", f"Folder not found: {directory}", parent=dialog
+                )
+                return
+            current_directory = directory
+            path_value.set(str(directory))
+            tree.delete(*tree.get_children())
+            try:
+                entries = sorted(
+                    directory.iterdir(),
+                    key=lambda entry: (not entry.is_dir(), entry.name.lower()),
+                )
+            except OSError as error:
+                messagebox.showerror(
+                    "Could not open folder", str(error), parent=dialog
+                )
+                return
+            for entry in entries:
+                if entry.is_dir() or entry.suffix.lower() in MEDIA_EXTENSIONS:
+                    tree.insert(
+                        "",
+                        "end",
+                        iid=str(entry),
+                        values=(f"{entry.name}/" if entry.is_dir() else entry.name,),
+                        tags=("file",),
+                    )
+
+        def open_selected(_event: tk.Event | None = None) -> None:
+            selection = tree.selection()
+            if len(selection) == 1:
+                selected_path = Path(selection[0])
+                if selected_path.is_dir():
+                    populate(selected_path)
+
+        def accept() -> None:
+            selected_files.extend(
+                item for item in tree.selection() if Path(item).is_file()
+            )
+            dialog.destroy()
+
+        actions = ttk.Frame(content, style="Panel.TFrame")
+        actions.grid(row=3, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        ttk.Button(actions, text="Cancel", command=dialog.destroy).grid(
+            row=0, column=0
+        )
+        ttk.Button(
+            actions, text="Add selected files", command=accept, style="Accent.TButton"
+        ).grid(row=0, column=1, padx=(10, 0))
+
+        tree.bind("<Double-1>", open_selected)
+        path_entry.bind("<Return>", lambda _: populate(Path(path_value.get()).expanduser()))
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        populate(current_directory)
+        dialog.grab_set()
+        path_entry.focus_set()
+        self.root.wait_window(dialog)
+        return tuple(selected_files)
 
     def _remove_selected(self) -> None:
         selected = list(self.media_list.curselection())
@@ -947,51 +1443,202 @@ class ReelSubsApp:
                 is_model_access_accepted()
             )
 
-    def _show_srt_approval_dialog(self, output: Path) -> bool:
+    def _show_srt_approval_dialog(
+        self, output: Path, source: Path, candidate: Path
+    ) -> bool:
         dialog = tk.Toplevel(self.root)
-        dialog.title("Review generated subtitles")
+        dialog.title("Verify translations before approval")
         dialog.transient(self.root)
-        dialog.resizable(False, False)
-        dialog.configure(background=COLORS["background"])
+        dialog.resizable(True, True)
+        dialog.geometry("1100x700")
+        dialog.minsize(800, 500)
+        dialog.configure(background=self.colors["background"])
         result = {"approved": False}
 
         content = ttk.Frame(dialog, style="Panel.TFrame", padding=18)
         content.pack(fill="both", expand=True)
+        content.columnconfigure(0, weight=1)
+        content.columnconfigure(1, weight=1)
+        content.rowconfigure(2, weight=1)
         ttk.Label(
             content,
-            text="Approve or delete the generated SRT?",
+            text="Verify both SRT files before approval",
             style="Section.TLabel",
         ).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(
             content,
-            text=str(output),
+            text=f"Final destination: {output}",
             style="Panel.TLabel",
-            wraplength=520,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 18))
+            wraplength=1000,
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 10))
 
-        def choose(approved: bool) -> None:
-            result["approved"] = approved
+        def select_all(editor: tk.Text) -> str:
+            editor.tag_add("sel", "1.0", "end-1c")
+            editor.mark_set("insert", "1.0")
+            editor.see("insert")
+            return "break"
+
+        def subtitle_editor(
+            column: int, heading: str, path: Path
+        ) -> tk.Text:
+            frame = ttk.Frame(content, style="Panel.TFrame")
+            frame.grid(
+                row=2,
+                column=column,
+                sticky="nsew",
+                padx=(0, 10) if column == 0 else (10, 0),
+                pady=(0, 14),
+            )
+            frame.columnconfigure(0, weight=1)
+            frame.rowconfigure(1, weight=1)
+            ttk.Label(frame, text=heading, style="Panel.TLabel").grid(
+                row=0, column=0, sticky="w", pady=(0, 5)
+            )
+            editor = tk.Text(
+                frame,
+                wrap="word",
+                background=self.colors["field"],
+                foreground=self.colors["text"],
+                insertbackground=self.colors["text"],
+                selectbackground=self.colors["panel_accent"],
+                selectforeground=self.colors["text"],
+                highlightthickness=1,
+                highlightbackground=self.colors["border"],
+                highlightcolor=self.colors["terracotta"],
+                borderwidth=0,
+                padx=10,
+                pady=8,
+                font=self.fonts["fixed"],
+            )
+            editor.grid(row=1, column=0, sticky="nsew")
+            editor.insert("1.0", path.read_text(encoding="utf-8-sig"))
+            editor.configure(state="disabled")
+            editor.bind("<Control-a>", lambda _: select_all(editor))
+            editor.bind("<Command-a>", lambda _: select_all(editor))
+            scrollbar = ttk.Scrollbar(
+                frame, orient="vertical", command=editor.yview
+            )
+            scrollbar.grid(row=1, column=1, sticky="ns")
+            editor.configure(yscrollcommand=scrollbar.set)
+            open_actions = ttk.Frame(frame, style="Panel.TFrame")
+            open_actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+            open_actions.columnconfigure(0, weight=1)
+            ttk.Button(
+                open_actions,
+                text="Open in text editor",
+                command=lambda: self._open_srt_for_verification(path),
+            ).grid(row=0, column=0, sticky="ew")
+            return editor
+
+        source_editor = subtitle_editor(
+            0, f"Source SRT (read-only preview): {source.name}", source
+        )
+        final_editor = subtitle_editor(
+            1, f"Final SRT (review and edit externally): {candidate.name}", candidate
+        )
+
+        def refresh_previews() -> bool:
+            try:
+                texts = (
+                    source.read_text(encoding="utf-8-sig"),
+                    candidate.read_text(encoding="utf-8-sig"),
+                )
+            except (OSError, UnicodeError) as error:
+                messagebox.showerror(
+                    "Could not reload SRT files", str(error), parent=dialog
+                )
+                return False
+            for editor, text in zip(
+                (source_editor, final_editor), texts, strict=True
+            ):
+                editor.configure(state="normal")
+                editor.delete("1.0", "end")
+                editor.insert("1.0", text)
+                editor.configure(state="disabled")
+            return True
+
+        def discard() -> None:
+            result["approved"] = False
             dialog.destroy()
 
+        def ask_for_approval() -> None:
+            if not refresh_previews():
+                return
+            try:
+                source_text = source.read_text(encoding="utf-8-sig")
+                final_text = candidate.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as error:
+                messagebox.showerror(
+                    "Could not reload SRT files", str(error), parent=dialog
+                )
+                return
+            for description, text in (
+                ("source SRT", source_text),
+                ("final SRT", final_text),
+            ):
+                valid, reason = validate_srt(text)
+                if not valid:
+                    messagebox.showerror(
+                        "Invalid SRT", f"The {description} is invalid: {reason}",
+                        parent=dialog,
+                    )
+                    return
+            if messagebox.askyesno(
+                "Approve verified subtitles?",
+                "Have you verified the translation and edits in both files, "
+                "and do you approve final.srt for saving?",
+                parent=dialog,
+            ):
+                result["approved"] = True
+                dialog.destroy()
+
+        actions = ttk.Frame(content, style="Panel.TFrame")
+        actions.grid(row=3, column=0, columnspan=2, sticky="ew")
+        actions.columnconfigure(0, weight=2)
+        actions.columnconfigure(1, weight=2)
+        actions.columnconfigure(2, weight=1)
         ttk.Button(
-            content, text="Approve", command=lambda: choose(True),
+            actions, text="Reload previews", command=refresh_previews,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        ttk.Button(
+            actions, text="Translation verified — continue", command=ask_for_approval,
             style="Accent.TButton",
-        ).grid(row=2, column=0, sticky="ew", padx=(0, 8))
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 8))
         ttk.Button(
-            content, text="Delete", command=lambda: choose(False),
-        ).grid(row=2, column=1, sticky="ew")
-        dialog.protocol("WM_DELETE_WINDOW", lambda: choose(False))
-        dialog.bind("<Escape>", lambda _: choose(False))
+            actions, text="Discard", command=discard,
+        ).grid(row=0, column=2, sticky="ew")
+        dialog.protocol("WM_DELETE_WINDOW", discard)
+        dialog.bind("<Escape>", lambda _: discard())
         dialog.grab_set()
         dialog.focus_set()
         self.root.wait_window(dialog)
         return result["approved"]
 
+    def _open_srt_for_verification(self, path: Path) -> None:
+        if not path.is_file():
+            messagebox.showerror(
+                "SRT file not found", f"The review file no longer exists:\n{path}",
+                parent=self.root,
+            )
+            return
+        try:
+            if not shutil.which("xdg-open"):
+                raise FileNotFoundError("No system text editor launcher was found.")
+            subprocess.Popen(["xdg-open", str(path)])
+            self._write_log(f"Opened {path.name} in the system text editor.")
+        except OSError as error:
+            messagebox.showerror(
+                "Could not open SRT",
+                str(error),
+                parent=self.root,
+            )
+
     def _review_srt_request(self, request: dict[str, Any]) -> None:
         try:
-            video = Path(request["video"])
             output = Path(request["output"])
-            approved = self._show_srt_approval_dialog(output)
+            source = Path(request["source_srt"])
+            candidate = Path(request["english_srt"])
+            approved = self._show_srt_approval_dialog(output, source, candidate)
             request["approved"] = approved
             if not approved:
                 self._write_log(f"Deletion approved for generated subtitles: {output}")
@@ -1007,21 +1654,15 @@ class ReelSubsApp:
                 self._write_log(f"Approved subtitles without updating library: {output}")
                 return
 
-            beside_media = video.with_suffix(".srt")
-            if beside_media != output and beside_media.exists():
-                raise FileExistsError(
-                    f"Cannot save beside the original media because this file "
-                    f"already exists:\n{beside_media}"
-                )
             library = reference_library_directory()
-            label = video.stem
+            label = Path(request["video"]).stem
             counter = 2
             while (library / label).exists():
-                label = f"{video.stem}-{counter}"
+                label = f"{Path(request['video']).stem}-{counter}"
                 counter += 1
             import_reference_entry(
                 Path(request["source_srt"]),
-                output,
+                Path(request["english_srt"]),
                 Path(request["audio_wav"]),
                 label,
                 library,
@@ -1030,15 +1671,21 @@ class ReelSubsApp:
             self._refresh_reference_library_count()
             self._write_log(
                 f"Added '{label}' to the reference library; the final SRT will "
-                f"be saved beside the source media."
+                "be saved beside the source media."
             )
         except (OSError, UnicodeError, ValueError) as error:
-            request["approved"] = True
-            messagebox.showerror(
-                "Could not update reference library",
-                f"{error}\n\nThe generated SRT will be kept at its current output path.",
-                parent=self.root,
-            )
+            if request.get("approved"):
+                messagebox.showerror(
+                    "Could not update reference library",
+                    f"{error}\n\nThe generated SRT will be kept at its final destination.",
+                    parent=self.root,
+                )
+            else:
+                messagebox.showerror(
+                    "Could not review subtitles",
+                    f"{error}\n\nThe generated SRT was not saved.",
+                    parent=self.root,
+                )
         finally:
             request["completed"].set()
 
@@ -1048,12 +1695,6 @@ class ReelSubsApp:
         videos = [video.expanduser() for video in (
             self.video_paths if videos is None else videos
         )]
-        output_directory_text = "" if beside_media else self.output_directory.get().strip()
-        output_directory = (
-            Path(output_directory_text).expanduser()
-            if output_directory_text
-            else None
-        )
         token = self.token.get().strip()
         profile = self.processing_profile.get().strip().lower()
         if not videos:
@@ -1066,14 +1707,8 @@ class ReelSubsApp:
                 "These files are no longer available:\n" + "\n".join(missing_videos),
             )
             return
-        if output_directory is not None and not output_directory.is_dir():
-            messagebox.showerror(
-                "Choose an output folder",
-                "The subtitle output folder must already exist.",
-            )
-            return
         try:
-            outputs = subtitle_output_paths(videos, output_directory)
+            outputs = subtitle_output_paths(videos)
         except ValueError as error:
             messagebox.showerror("Duplicate subtitle filenames", str(error))
             return
@@ -1123,15 +1758,6 @@ class ReelSubsApp:
                 kind, message = self.events.get_nowait()
                 if kind == "review_srt":
                     self._review_srt_request(message)
-                    continue
-                if kind == "subtitle_edit_review":
-                    try:
-                        subprocess.Popen(["flatpak", "run", "dk.nikse.subtitleedit", message])
-                        self._write_log(
-                            f"Requested Subtitle Edit open {message}; manual review is not verified."
-                        )
-                    except OSError as error:
-                        self._write_log(f"Could not open Subtitle Edit for review: {error}")
                     continue
                 self._write_log(str(message))
                 if kind in ("done", "error"):
