@@ -14,8 +14,6 @@ preflight() {
         fail "ReelSubs USB currently supports Linux only."
     command -v "$PYTHON" >/dev/null 2>&1 ||
         fail "Python 3 was not found. Install Python 3 and try again."
-    "$PYTHON" -c 'import tkinter' >/dev/null 2>&1 ||
-        fail "Python Tkinter is missing. Install python3-tkinter and try again."
     command -v ffmpeg >/dev/null 2>&1 ||
         fail "FFmpeg is missing. Install it with your Linux distribution's package manager."
     [[ -f "$USB_DIR/requirements.txt" ]] ||

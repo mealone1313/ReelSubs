@@ -205,17 +205,21 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
     log(f"WhisperX hardware tuning: cpu_cores={cores}, batch_size={batch_size}, threads={threads}.")
     executable = whisperx_executable()
 
-    def run_whisperx(audio: Path, name: str) -> tuple[list[dict[str, Any]], str]:
+    def run_whisperx(
+        audio: Path, name: str, *, align: bool = True
+    ) -> tuple[list[dict[str, Any]], str]:
         output = work / name
         output.mkdir()
         log_path = work / f"{name}.log"
-        run_command([executable, str(audio), "--model", WHISPERX_MODEL,
-                     "--device", "cpu", "--compute_type", "int8",
-                     "--batch_size", str(batch_size), "--threads", str(threads),
-                     "--vad_method", "silero", "--task", "transcribe",
-                     "--output_format", "json", "--output_dir", str(output),
-                     "--log-level", "info"],
-                    "WhisperX", log_path)
+        command = [executable, str(audio), "--model", WHISPERX_MODEL,
+                   "--device", "cpu", "--compute_type", "int8",
+                   "--batch_size", str(batch_size), "--threads", str(threads),
+                   "--vad_method", "silero", "--task", "transcribe",
+                   "--output_format", "json", "--output_dir", str(output),
+                   "--log-level", "info"]
+        if not align:
+            command.append("--no_align")
+        run_command(command, "WhisperX", log_path)
         data = json.loads(
             (output / f"{audio.stem}.json").read_text(encoding="utf-8")
         )
@@ -227,8 +231,23 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
     try:
         segments, text = run_whisperx(vocals, "whisperx")
     except RuntimeError:
-        log("WhisperX failed once; retrying with the same conservative settings.")
-        segments, text = run_whisperx(vocals, "whisperx-retry")
+        first_log = (work / "whisperx.log").read_text(
+            encoding="utf-8", errors="replace"
+        )
+        alignment_unavailable = (
+            "No default alignment model" in first_log
+            or "No align model for language" in first_log
+        )
+        if alignment_unavailable:
+            log(
+                "WhisperX has no alignment model for the detected language; "
+                "retrying without word-level alignment."
+            )
+        else:
+            log("WhisperX failed once; retrying with the same conservative settings.")
+        segments, text = run_whisperx(
+            vocals, "whisperx-retry", align=not alignment_unavailable
+        )
     fallback = work / "denoised.wav"
     if not segments and fallback.is_file() and fallback != vocals:
         log(

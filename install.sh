@@ -32,6 +32,7 @@ preflight() {
 
     local required_files=(
         app.py
+        reelsubs_qt.py
         standard_pipeline.py
         requirements.txt
         requirements-whisperx.txt
@@ -56,14 +57,13 @@ sudo dnf install -y \
     python3 \
     python3-pip \
     python3-devel \
-    python3-tkinter \
     gcc \
     gcc-c++ \
     cmake \
     make
 
 mkdir -p "$PROJECT_DIR"
-cp "$SCRIPT_DIR/app.py" "$SCRIPT_DIR/standard_pipeline.py" "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" "$PROJECT_DIR/"
+cp "$SCRIPT_DIR/app.py" "$SCRIPT_DIR/reelsubs_qt.py" "$SCRIPT_DIR/standard_pipeline.py" "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" "$PROJECT_DIR/"
 install -d -m 755 "$PROJECT_DIR/icons"
 install -m 644 "$SCRIPT_DIR/icons/reelsubs.png" "$PROJECT_DIR/icons/reelsubs.png"
 
@@ -103,7 +103,7 @@ stop_ollama() {
   fi
 }
 trap stop_ollama EXIT
-"$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/app.py" "\$@"
+"$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/reelsubs_qt.py" "\$@"
 EOF
 chmod 755 "$PROJECT_DIR/launch.sh"
 

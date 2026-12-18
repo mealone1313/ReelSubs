@@ -18,8 +18,8 @@ WHISPERX_BIN="$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/whisperx"
 preflight() {
     [[ -x "$USB_DIR/setup-usb.sh" ]] ||
         fail "Missing setup script: $USB_DIR/setup-usb.sh"
-    [[ -f "$USB_DIR/app.py" ]] ||
-        fail "Missing application entry point: $USB_DIR/app.py"
+    [[ -f "$USB_DIR/reelsubs_qt.py" ]] ||
+        fail "Missing application entry point: $USB_DIR/reelsubs_qt.py"
 }
 
 if [[ "${1:-}" == "--preflight" ]]; then
@@ -43,4 +43,4 @@ export TORCH_HOME="$USB_DIR/data/cache/torch"
 export TMPDIR="$USB_DIR/data/tmp"
 mkdir -p "$HF_HOME" "$TORCH_HOME" "$TMPDIR" "$REELSUB_CONFIG_DIR"
 
-exec "$VENV_DIR/bin/python" "$USB_DIR/app.py" "$@"
+exec "$VENV_DIR/bin/python" "$USB_DIR/reelsubs_qt.py" "$@"

@@ -9,7 +9,7 @@ app for Windows or macOS.
 
 1. Copy the complete `ReelSub USB` folder to a writable USB drive. A USB SSD is
    recommended; model downloads and processing can be slow on a thumb drive.
-2. On a Fedora or other Linux computer, ensure Python 3, Tkinter, and FFmpeg are
+2. On a Fedora or other Linux computer, ensure Python 3 and FFmpeg are
    installed. The setup script reports missing system prerequisites.
 3. Connect to the internet, then run `./launch-usb.sh` from a terminal in this
    folder. The first launch installs Python packages into this folder and
@@ -23,13 +23,14 @@ Python version. Run `./launch-usb.sh` on each compatible system; setup may need
 internet access when that system's environment has not been installed yet.
 Keep the drive mounted at a writable location while using the app.
 
-The ReelSubs footer includes a **Dark mode** toggle. It switches the cinematic
-burgundy-and-gold interface to deep navy surfaces with electric blue and
-magenta accents without interrupting the current media queue.
+The ReelSubs footer includes an **Electric mode** toggle. It switches the
+theater-inspired charcoal, red, and gold interface to deep navy surfaces with
+electric blue and magenta accents without interrupting the current media queue.
 
 ## What stays on the USB
 
-- `app.py`, `standard_pipeline.py`, the icon, and Python dependency list
+- `app.py`, `reelsubs_qt.py`, `standard_pipeline.py`, the icon, and Python
+  dependency list
 - `RESPONSIBLE_AI.md` with human-oversight, privacy, rights, and acceptable-use guidance
 - The app environment in `venv-*` and the separate WhisperX environment in
   `whisperx-*`
@@ -41,7 +42,7 @@ the verification dialog can open `source.srt` and `final.srt` in the system
 text editor. The files are reloaded and validated before ReelSubs
 asks whether the verified final SRT should be saved.
 
-FFmpeg, Python/Tkinter, graphics drivers, and Ollama/qwen3 are
+FFmpeg, Python, graphics drivers, and Ollama/qwen3 are
 computer-level dependencies and are not bundled. The pipeline runs Demucs and
 WhisperX on CPU; speaker diarization uses its own device configuration.
 All media use the same pipeline, which runs WhisperX large-v3 after strong noise

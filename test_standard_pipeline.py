@@ -311,6 +311,52 @@ class StandardPipelineTests(unittest.TestCase):
             self.assertEqual(language, "es")
             self.assertTrue(any("retrying" in message for message in logs))
 
+    def test_whisperx_retries_without_alignment_when_language_is_unsupported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            vocals.touch()
+            calls = 0
+
+            def fake_run(command, stage, logfile):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    logfile.write_text(
+                        "No default alignment model found for language: jw\n"
+                    )
+                    raise RuntimeError("WhisperX failed (exit 1)")
+                self.assertIn("--no_align", command)
+                logfile.write_text(
+                    "Detected language: jw (0.99) in first 30s of audio\n"
+                )
+                (work / "whisperx-retry/vocals.json").write_text(json.dumps({
+                    "segments": [{
+                        "start": 1, "end": 2, "text": "Speech",
+                        "words": [{"word": "Speech"}],
+                    }],
+                }))
+
+            logs = []
+            with (
+                patch.object(pipeline, "whisperx_executable", return_value="/whisperx"),
+                patch.object(pipeline, "run_command", side_effect=fake_run),
+            ):
+                segments, language, warnings = pipeline.transcribe(
+                    vocals,
+                    work,
+                    logs.append,
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                )
+
+            self.assertEqual(calls, 2)
+            self.assertEqual(len(segments), 1)
+            self.assertEqual(language, "jw")
+            self.assertTrue(
+                any("without word-level alignment" in message for message in logs)
+            )
+            self.assertTrue(any("no aligned word timestamps" in warning for warning in warnings))
+
     def test_run_command_includes_recent_log_lines_on_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             logfile = Path(directory) / "stage.log"
@@ -523,16 +569,16 @@ class StandardPipelineTests(unittest.TestCase):
             output_dir = Path(directory) / "output"
             output_dir.mkdir()
             gui = SimpleNamespace(
-                video_paths=[media], output_directory=Mock(get=Mock(return_value=str(output_dir))),
-                token=Mock(get=Mock(return_value="token")),
-                processing_profile=Mock(get=Mock(return_value="balanced")),
-                parallel_queue_mode=Mock(get=Mock(return_value=False)),
-                model_access_accepted=Mock(get=Mock(return_value=True)),
+                video_paths=[media],
+                token=Mock(text=Mock(return_value="token")),
+                profile_combo=Mock(currentText=Mock(return_value="balanced")),
+                parallel_queue_mode=Mock(isChecked=Mock(return_value=False)),
+                model_access_accepted=Mock(isChecked=Mock(return_value=True)),
                 standard_pipeline=Mock(get=Mock(return_value=False)),
                 start_button=Mock(), folder_button=Mock(), progress=Mock(), _write_log=Mock(),
             )
-            with patch("app.shutil.which", return_value="/usr/bin/ffmpeg"), \
-                    patch("app.threading.Thread") as thread:
+            with patch("reelsubs_qt.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                    patch("reelsubs_qt.threading.Thread") as thread:
                 ReelSubsApp._start(gui)
             self.assertIs(thread.call_args.kwargs["target"], pipeline.process_batch)
             self.assertEqual(thread.call_args.kwargs["args"],

@@ -1,12 +1,13 @@
 # ReelSubs
 
-ReelSubs is a Linux desktop app for creating speaker-labeled subtitles. Its
+ReelSubs is a Linux PySide6 desktop app for creating speaker-labeled subtitles. Its
 processing workflow includes strong noise reduction, Demucs, direct WhisperX,
 pyannote diarization and Qwen3 translation and cleanup.
 
 ## Features
 
-- Queue multiple video or audio files and process them sequentially.
+- Queue multiple video or audio files and process them sequentially, either
+  with the file picker or by dragging files into the media queue.
 - Process all `.mp4` files in a folder in sorted order.
 - Save each approved final SRT beside its original media file.
 - Transcribe speech with WhisperX large-v3 and produce English subtitles.
@@ -14,10 +15,9 @@ pyannote diarization and Qwen3 translation and cleanup.
 - Translate non-English speech and polish English subtitles with Ollama and pinned `qwen3:8b`.
 - Require human approval of each generated SRT before treating it as final.
 - Choose processing profiles (`quality`, `balanced`, `fast`) to balance speed and output quality.
-- Use a cinematic burgundy backdrop, mahogany cards, champagne text, gold
-  accents, and pink secondary highlights.
-- Switch to a modern dark interface from the footer toggle, using a deep navy
-  background, electric blue and magenta accents, and light-blue typography.
+- Use a theater-inspired dark interface with charcoal surfaces, red controls,
+  gold headings, and blue accents.
+- Switch to the electric-blue and magenta theme from the footer toggle.
 - Keep processing in the background while the desktop window remains responsive.
 - Launch ReelSubs from your desktop applications menu with its custom icon.
 - Open at a standard 1210×728 desktop window size, with scrolling available
@@ -29,7 +29,8 @@ pyannote diarization and Qwen3 translation and cleanup.
 - Internet access for installing packages and downloading model weights.
 - Several gigabytes of free disk space for Python packages and model weights.
 - Python dependencies are installed in an isolated virtual environment, with
-  pyannote.audio 3.x for the supported pipeline API.
+  PySide6 for the desktop interface and pyannote.audio 3.x for the supported
+  pipeline API.
 - PyAV is constrained below version 19 for compatibility with Faster-Whisper.
 - A Hugging Face account and access to both
   [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
@@ -101,7 +102,8 @@ app.
    [pyannote/segmentation-3.0 page](https://huggingface.co/pyannote/segmentation-3.0).
    The installer cannot accept them for you; it only records your confirmation.
 2. Create a Hugging Face access token for the account that has model access.
-3. Open ReelSubs, add media files, and use the saved token or enter one.
+3. Open ReelSubs, add or drag in media files, and use the saved token or enter
+   one.
 
 All media use the same WhisperX large-v3 pipeline. Non-English source cues are
 translated to English; English source cues skip translation. ReelSubs pins
@@ -218,8 +220,8 @@ pyannote checkpoint metadata types required by recent PyTorch safe loading.
 
 ## Run tests
 
-The tests use only the Python standard library. Interface tests need an
-available graphical display and are skipped if one is unavailable:
+The tests use the Python standard library and PySide6. Qt interface tests run
+with the offscreen platform and do not require a graphical display:
 
 ```bash
 python3 -m unittest -v

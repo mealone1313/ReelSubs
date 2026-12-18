@@ -1,0 +1,1054 @@
+"""PySide6 desktop interface for ReelSubs."""
+
+from __future__ import annotations
+
+import queue
+import shutil
+import subprocess
+import threading
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
+from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
+    QDesktopServices,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QIcon,
+)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHeaderView,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+def dropped_local_paths(mime_data: QMimeData) -> list[Path]:
+    paths = []
+    for url in mime_data.urls():
+        if url.isLocalFile():
+            local_file = url.toLocalFile()
+            if local_file:
+                paths.append(Path(local_file))
+    return paths
+
+
+def has_dropped_local_files(mime_data: QMimeData) -> bool:
+    return any(url.isLocalFile() and url.toLocalFile() for url in mime_data.urls())
+
+
+class DropQueue(QFrame):
+    def __init__(
+        self, on_drop: Callable[[Iterable[Path]], None], parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self.on_drop = on_drop
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if has_dropped_local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if has_dropped_local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = dropped_local_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        self.on_drop(paths)
+        event.acceptProposedAction()
+
+
+class MediaQueue(QTreeWidget):
+    def __init__(
+        self, on_drop: Callable[[Iterable[Path]], None], parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self.on_drop = on_drop
+        self.setColumnCount(2)
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.setAlternatingRowColors(False)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DropOnly)
+        self.setDefaultDropAction(Qt.CopyAction)
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.header().resizeSection(1, 105)
+
+    def insert(self, index: Any, text: str) -> QTreeWidgetItem:
+        del index
+        item = QTreeWidgetItem([text, "READY"])
+        self.addTopLevelItem(item)
+        return item
+
+    def size(self) -> int:
+        return self.topLevelItemCount()
+
+    def curselection(self) -> tuple[int, ...]:
+        selected = {id(item) for item in self.selectedItems()}
+        return tuple(
+            index
+            for index in range(self.topLevelItemCount())
+            if id(self.topLevelItem(index)) in selected
+        )
+
+    def selection_set(self, index: int) -> None:
+        item = self.topLevelItem(index)
+        if item is not None:
+            self.setCurrentItem(item)
+
+    def delete(self, first: Any, last: Any | None = None) -> None:
+        if last == "end":
+            self.clear()
+            return
+        index = int(first)
+        self.takeTopLevelItem(index)
+
+    def get(self, index: int) -> str:
+        return self.topLevelItem(index).text(0)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if has_dropped_local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if has_dropped_local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = dropped_local_paths(event.mimeData())
+        if paths:
+            self.on_drop(paths)
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
+
+class ReelSubsApp(QMainWindow):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        import app
+
+        super().__init__(parent)
+        self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self.video_paths: list[Path] = []
+        self.output_directory = ""
+        self.colors = app.LIGHT_COLORS
+        self.token_value = app.load_saved_token()
+        self.model_access_value = app.is_model_access_accepted()
+        self.drag_and_drop_enabled = True
+        self.setWindowTitle("ReelSubs")
+        self.setWindowIcon(QIcon(str(Path(__file__).parent / "icons" / "reelsubs.png")))
+        self.icon = self.windowIcon()
+        self.setMinimumSize(1000, 700)
+        self.resize(1210, 728)
+        self.setAcceptDrops(True)
+        self._build_ui()
+        self._enable_external_file_drops()
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.installEventFilter(self)
+        self._refresh_reference_library_count()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._drain_events)
+        self.timer.start(100)
+
+    def _enable_external_file_drops(self) -> None:
+        targets = [self, *self.findChildren(QWidget)]
+        for target in targets:
+            target.setAcceptDrops(True)
+        if self.media_list.viewport() not in targets:
+            self.media_list.viewport().setAcceptDrops(True)
+
+    def eventFilter(self, watched: Any, event: QEvent) -> bool:
+        event_type = event.type()
+        if event_type not in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
+            return super().eventFilter(watched, event)
+
+        if not has_dropped_local_files(event.mimeData()):
+            event.ignore()
+            return True
+        if event_type == QEvent.Drop:
+            paths = dropped_local_paths(event.mimeData())
+            if not paths:
+                event.ignore()
+                return True
+            self._drop_media_files(paths)
+        if event_type in (QEvent.DragEnter, QEvent.DragMove):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        return True
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if has_dropped_local_files(event.mimeData()):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        if has_dropped_local_files(event.mimeData()):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = dropped_local_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        self._drop_media_files(paths)
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+
+    def _stylesheet(self) -> str:
+        colors = self.colors
+        return f"""
+            QMainWindow, QWidget#shell, QWidget#content, QScrollArea, QScrollArea > QWidget {{
+                background: {colors["background"]};
+                color: {colors["text"]};
+            }}
+            QWidget {{
+                color: {colors["text"]};
+                font-family: "Liberation Sans";
+                font-size: 12pt;
+            }}
+            QFrame#card, QFrame#panel, QDialog, QWidget#dialogContent {{
+                background: {colors["panel"]};
+                border: 1px solid {colors["border"]};
+            }}
+            QFrame#card {{
+                border-radius: 4px;
+            }}
+            QFrame#brand {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["primary"]};
+            }}
+            QLabel#brandMark {{
+                color: {colors["terracotta"]};
+                font-size: 19pt;
+                font-weight: bold;
+                padding: 14px 18px;
+            }}
+            QLabel#title {{
+                color: {colors["text"]};
+                font-size: 22pt;
+                font-weight: bold;
+            }}
+            QLabel#section {{
+                color: {colors["terracotta"]};
+                font-size: 11pt;
+                font-weight: bold;
+            }}
+            QLabel#hint, QLabel#tagline {{
+                color: {colors["muted"]};
+            }}
+            QLabel#subtitle {{
+                color: {colors["terracotta"]};
+            }}
+            QLineEdit, QComboBox, QTreeWidget, QPlainTextEdit {{
+                background: {colors["field"]};
+                border: 1px solid {colors["border"]};
+                border-radius: 2px;
+                color: {colors["text"]};
+                padding: 8px;
+                selection-background-color: {colors["selection"]};
+                selection-color: {colors["text"]};
+            }}
+            QComboBox::drop-down {{
+                border: 0;
+            }}
+            QCheckBox {{
+                color: {colors["text"]};
+                spacing: 8px;
+            }}
+            QCheckBox::indicator {{
+                width: 16px;
+                height: 16px;
+                border: 1px solid {colors["terracotta"]};
+                background: {colors["field"]};
+            }}
+            QCheckBox::indicator:checked {{
+                background: {colors["terracotta"]};
+            }}
+            QPushButton {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["border"]};
+                border-radius: 2px;
+                color: {colors["text"]};
+                font-weight: bold;
+                padding: 9px 15px;
+            }}
+            QPushButton:hover {{
+                background: {colors["panel_accent"]};
+            }}
+            QPushButton#addFiles {{
+                color: {colors["accent"]};
+            }}
+            QPushButton:disabled {{
+                background: {colors["panel_accent"]};
+                color: {colors["disabled"]};
+            }}
+            QPushButton#accent {{
+                background: {colors["primary"]};
+                border-color: {colors["primary"]};
+                color: {colors["text_on_accent"]};
+                padding: 10px 22px;
+            }}
+            QPushButton#accent:hover {{
+                background: {colors["primary_hover"]};
+            }}
+            QTreeWidget::item {{
+                height: 28px;
+                padding: 3px;
+            }}
+            QTreeWidget::item:selected {{
+                background: {colors["selection"]};
+                color: {colors["text"]};
+            }}
+            QPlainTextEdit {{
+                font-family: "Liberation Mono";
+                padding: 10px;
+            }}
+            QProgressBar {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["border"]};
+                border-radius: 2px;
+                min-height: 18px;
+            }}
+            QProgressBar::chunk {{
+                background: {colors["amber"]};
+            }}
+            QScrollBar:vertical {{
+                background: {colors["field"]};
+                width: 12px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {colors["border"]};
+                min-height: 24px;
+            }}
+        """
+
+    def _configure_theme(self) -> None:
+        self.setStyleSheet(self._stylesheet())
+
+    @staticmethod
+    def _label(
+        text: str,
+        *,
+        object_name: str | None = None,
+        word_wrap: bool = False,
+        parent: QWidget | None = None,
+    ) -> QLabel:
+        label = QLabel(text, parent)
+        if object_name:
+            label.setObjectName(object_name)
+        label.setWordWrap(word_wrap)
+        return label
+
+    @staticmethod
+    def _card() -> QFrame:
+        frame = QFrame()
+        frame.setObjectName("card")
+        frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        return frame
+
+    def _build_ui(self) -> None:
+        shell = QWidget()
+        shell.setObjectName("shell")
+        self.setCentralWidget(shell)
+        shell_layout = QVBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        shell_layout.addWidget(scroll)
+        self.content_scroll = scroll
+
+        content = QWidget()
+        content.setObjectName("content")
+        scroll.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setSpacing(15)
+        brand = QFrame()
+        brand.setObjectName("brand")
+        brand_layout = QVBoxLayout(brand)
+        brand_layout.addWidget(self._label("R•", object_name="brandMark"))
+        header.addWidget(brand, 0, Qt.AlignVCenter)
+
+        heading = QVBoxLayout()
+        heading.addWidget(
+            self._label("SPEAKER-LABELED SUBTITLES", object_name="subtitle")
+        )
+        heading.addWidget(self._label("ReelSubs", object_name="title"))
+        heading.addWidget(
+            self._label(
+                "Transcribe, identify speakers, and prepare polished English subtitles.",
+                object_name="tagline",
+                word_wrap=True,
+            )
+        )
+        header.addLayout(heading, 1)
+        layout.addLayout(header)
+
+        self.queue_content = DropQueue(self._drop_media_files)
+        self.queue_content.setObjectName("card")
+        queue_layout = QVBoxLayout(self.queue_content)
+        queue_layout.setContentsMargins(12, 12, 12, 12)
+        queue_layout.setSpacing(6)
+        queue_header = QHBoxLayout()
+        queue_header.addWidget(
+            self._label("01 / MEDIA QUEUE", object_name="section")
+        )
+        queue_header.addStretch()
+        queue_header.addWidget(
+            self._label(
+                "Drop video or audio files anywhere in this section",
+                object_name="hint",
+            )
+        )
+        queue_layout.addLayout(queue_header)
+
+        queue_actions = QHBoxLayout()
+        add_button = QPushButton("+ Add files")
+        add_button.setObjectName("addFiles")
+        add_button.clicked.connect(self._choose_input)
+        remove_button = QPushButton("Remove selected")
+        remove_button.clicked.connect(self._remove_selected)
+        clear_button = QPushButton("Clear list")
+        clear_button.clicked.connect(self._clear_list)
+        for button in (add_button, remove_button, clear_button):
+            queue_actions.addWidget(button)
+        queue_actions.addStretch()
+        queue_layout.addLayout(queue_actions)
+
+        self.media_list = MediaQueue(self._drop_media_files)
+        self.media_list.setMinimumHeight(70)
+        queue_layout.addWidget(self.media_list, 1)
+        layout.addWidget(self.queue_content, 1)
+
+        settings = self._card()
+        settings_layout = QGridLayout(settings)
+        settings_layout.setContentsMargins(12, 12, 12, 12)
+        settings_layout.addWidget(
+            self._label("02 / SUBTITLE SETTINGS", object_name="section"),
+            0,
+            0,
+            1,
+            4,
+        )
+        settings_layout.addWidget(
+            self._label(
+                "Approved final SRT files are always saved beside the source media.",
+                object_name="hint",
+            ),
+            1,
+            0,
+            1,
+            4,
+        )
+        settings_layout.addWidget(QLabel("Processing profile"), 2, 0)
+        self.profile_combo = QComboBox()
+        self.profile_combo.addItems(("quality", "balanced", "fast"))
+        self.profile_combo.setCurrentText("balanced")
+        settings_layout.addWidget(self.profile_combo, 2, 1)
+        settings_layout.addWidget(
+            self._label(
+                "Quality = slower; Fast = skips polish stage.", object_name="hint"
+            ),
+            3,
+            0,
+            1,
+            2,
+        )
+        self.parallel_queue_mode = QCheckBox(
+            "Enable 2-worker parallel queue mode (experimental)"
+        )
+        settings_layout.addWidget(self.parallel_queue_mode, 4, 0, 1, 2)
+
+        settings_layout.addWidget(QLabel("Hugging Face token"), 2, 2)
+        self.token = QLineEdit(self.token_value)
+        self.token.setEchoMode(QLineEdit.Password)
+        settings_layout.addWidget(self.token, 2, 3)
+        settings_layout.addWidget(
+            self._label("Human-verified reference SRT library", object_name="section"),
+            3,
+            2,
+            1,
+            2,
+        )
+        self.reference_library_count = QLabel()
+        self.reference_library_count.setObjectName("hint")
+        settings_layout.addWidget(self.reference_library_count, 4, 2, 1, 2)
+        reference_actions = QHBoxLayout()
+        import_reference = QPushButton("Import source + English SRT…")
+        import_reference.clicked.connect(self._import_reference_entry)
+        open_library = QPushButton("Open library folder…")
+        open_library.clicked.connect(self._open_reference_library)
+        reference_actions.addWidget(import_reference)
+        reference_actions.addWidget(open_library)
+        reference_actions.addStretch()
+        settings_layout.addLayout(reference_actions, 5, 2, 1, 2)
+
+        self.model_access_accepted = QCheckBox(
+            "I have accepted the pyannote model conditions on Hugging Face"
+        )
+        self.model_access_accepted.setChecked(self.model_access_value)
+        self.model_access_accepted.toggled.connect(self._save_model_access_acceptance)
+        settings_layout.addWidget(self.model_access_accepted, 5, 0, 1, 2)
+        settings_layout.addWidget(
+            self._label(
+                "WhisperX large-v3 transcription and English subtitles.",
+                object_name="hint",
+            ),
+            6,
+            0,
+            1,
+            4,
+        )
+        settings_layout.setColumnStretch(1, 1)
+        settings_layout.setColumnStretch(3, 1)
+        layout.addWidget(settings)
+
+        activity = self._card()
+        activity_layout = QVBoxLayout(activity)
+        activity_layout.setContentsMargins(12, 12, 12, 12)
+        activity_layout.addWidget(self._label("03 / ACTIVITY", object_name="section"))
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(80)
+        activity_layout.addWidget(self.log, 1)
+        layout.addWidget(activity, 2)
+
+        footer = QHBoxLayout()
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.start_button = QPushButton("▶ Process media queue")
+        self.start_button.setObjectName("accent")
+        self.start_button.clicked.connect(lambda _checked=False: self._start())
+        self.folder_button = QPushButton("Process MP4 folder…")
+        self.folder_button.clicked.connect(self._choose_folder)
+        footer.addWidget(self.progress, 1)
+        footer.addWidget(self.start_button)
+        footer.addWidget(self.folder_button)
+        self.dark_mode_toggle = QCheckBox("Electric mode")
+        footer.addWidget(self.dark_mode_toggle)
+        self.dark_mode_toggle.toggled.connect(self._toggle_dark_mode)
+        layout.addLayout(footer)
+        self._configure_theme()
+
+    def _toggle_dark_mode(self, enabled: bool) -> None:
+        import app
+
+        self.colors = app.DARK_COLORS if enabled else app.LIGHT_COLORS
+        self._configure_theme()
+
+    def _choose_input(self) -> None:
+        self._add_media_paths(self._choose_media_files())
+
+    def _add_media_paths(self, paths: Iterable[str | Path]) -> list[Path]:
+        added = []
+        for raw_path in paths:
+            path = Path(raw_path).expanduser()
+            if path not in self.video_paths:
+                self.video_paths.append(path)
+                self.media_list.insert("end", str(path))
+                added.append(path)
+        return added
+
+    def _drop_media_files(self, paths: Iterable[str | Path]) -> None:
+        import app
+
+        normalized = [Path(path).expanduser() for path in paths]
+        accepted = [
+            path
+            for path in normalized
+            if path.is_file() and path.suffix.lower() in app.MEDIA_EXTENSIONS
+        ]
+        rejected = [path for path in normalized if path not in accepted]
+        added = self._add_media_paths(accepted)
+        if rejected:
+            QMessageBox.warning(
+                self,
+                "Unsupported files skipped",
+                "Only existing video or audio files with supported extensions "
+                "can be added.\n\nSkipped:\n"
+                + "\n".join(str(path) for path in rejected),
+            )
+        if added:
+            self._write_log(
+                f"Added {len(added)} media file{'s' if len(added) != 1 else ''} "
+                "from drag and drop."
+            )
+
+    def _choose_media_files(self) -> tuple[str, ...]:
+        import app
+
+        extensions = " ".join(f"*{suffix}" for suffix in sorted(app.MEDIA_EXTENSIONS))
+        selected, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Add media files",
+            str(Path.home()),
+            f"Media files ({extensions});;All files (*)",
+        )
+        return tuple(selected)
+
+    def _remove_selected(self) -> None:
+        selected = self.media_list.curselection()
+        for index in reversed(selected):
+            self.media_list.delete(index)
+            del self.video_paths[index]
+
+    def _clear_list(self) -> None:
+        self.video_paths.clear()
+        self.media_list.delete(0, "end")
+
+    def _choose_output(self) -> None:
+        selected = QFileDialog.getExistingDirectory(
+            self, "Choose a folder for the generated SRT files", str(Path.home())
+        )
+        if selected:
+            self.output_directory = selected
+
+    def _choose_folder(self) -> None:
+        selected = QFileDialog.getExistingDirectory(
+            self, "Choose a folder of MP4 files", str(Path.home())
+        )
+        if selected:
+            self.process_folder(Path(selected))
+
+    def _refresh_reference_library_count(self) -> None:
+        import app
+
+        count = len(app.reference_library_entries())
+        self.reference_library_count.setText(
+            f"{count} saved reference{'s' if count != 1 else ''} "
+            "(source.srt, english.srt, audio.wav)"
+        )
+
+    def _import_reference_entry(self) -> None:
+        import app
+
+        source, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose the verified source-language SRT",
+            str(Path.home()),
+            "SRT subtitles (*.srt)",
+        )
+        if not source:
+            return
+        english, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose the matching verified English SRT",
+            str(Path.home()),
+            "SRT subtitles (*.srt)",
+        )
+        if not english:
+            return
+        audio, _ = QFileDialog.getOpenFileName(
+            self,
+            "Choose the matching WAV used for the subtitles",
+            str(Path.home()),
+            "WAV audio (*.wav)",
+        )
+        if not audio:
+            return
+        label, accepted = QInputDialog.getText(
+            self,
+            "Reference name",
+            "Name this verified sample, including the source language:\n"
+            "(for example: Spanish - Interview 01)",
+        )
+        if not accepted or not label:
+            return
+        try:
+            destination = app.import_reference_entry(
+                Path(source), Path(english), Path(audio), label
+            )
+        except (OSError, UnicodeError, ValueError) as error:
+            QMessageBox.critical(self, "Could not import reference", str(error))
+            return
+        self._refresh_reference_library_count()
+        self._write_log(f"Saved reference SRT library entry: {destination.name}")
+        QMessageBox.information(
+            self,
+            "Reference imported",
+            f"Saved '{destination.name}' with source.srt, english.srt, and audio.wav.",
+        )
+
+    def _open_reference_library(self) -> None:
+        import app
+
+        library = app.reference_library_directory()
+        try:
+            library.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(library))):
+                raise OSError("The desktop folder opener rejected the request.")
+        except OSError as error:
+            QMessageBox.critical(
+                self,
+                "Could not open reference library",
+                f"Open this folder manually:\n{library}\n\n{error}",
+            )
+
+    def process_folder(self, folder: Path) -> None:
+        if not folder.is_dir():
+            QMessageBox.critical(self, "Folder not found", f"Folder not found: {folder}")
+            return
+        videos = sorted(video for video in folder.glob("*.mp4") if video.is_file())
+        if not videos:
+            QMessageBox.critical(
+                self, "No MP4 files", f"No MP4 files found in {folder}."
+            )
+            return
+        self._start(videos, beside_media=True)
+
+    def _save_model_access_acceptance(self, accepted: bool) -> None:
+        import app
+
+        try:
+            app.save_model_access_acceptance(accepted)
+        except OSError as error:
+            QMessageBox.critical(
+                self,
+                "Could not save model access status",
+                f"Unable to update the local acceptance record: {error}",
+            )
+            self.model_access_accepted.blockSignals(True)
+            self.model_access_accepted.setChecked(app.is_model_access_accepted())
+            self.model_access_accepted.blockSignals(False)
+
+    def _show_srt_approval_dialog(
+        self, output: Path, source: Path, candidate: Path
+    ) -> bool:
+        import app
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Verify translations before approval")
+        dialog.resize(1100, 700)
+        dialog.setMinimumSize(800, 500)
+        dialog.setModal(True)
+        approved = {"value": False}
+
+        layout = QVBoxLayout(dialog)
+        content = QWidget()
+        content.setObjectName("dialogContent")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(18, 18, 18, 18)
+        content_layout.addWidget(
+            self._label("Verify both SRT files before approval", object_name="section")
+        )
+        content_layout.addWidget(
+            self._label(f"Final destination: {output}", word_wrap=True)
+        )
+        previews = QHBoxLayout()
+        editors: list[tuple[QPlainTextEdit, Path]] = []
+
+        def subtitle_editor(heading: str, path: Path) -> None:
+            column = QVBoxLayout()
+            column.addWidget(QLabel(heading))
+            editor = QPlainTextEdit()
+            editor.setReadOnly(True)
+            editor.setPlainText(path.read_text(encoding="utf-8-sig"))
+            editors.append((editor, path))
+            column.addWidget(editor, 1)
+            open_button = QPushButton("Open in text editor")
+            open_button.clicked.connect(lambda: self._open_srt_for_verification(path))
+            column.addWidget(open_button)
+            previews.addLayout(column, 1)
+
+        subtitle_editor(
+            f"Source SRT (read-only preview): {source.name}", source
+        )
+        subtitle_editor(
+            f"Final SRT (review and edit externally): {candidate.name}", candidate
+        )
+        content_layout.addLayout(previews, 1)
+
+        def refresh_previews() -> bool:
+            try:
+                for editor, path in editors:
+                    editor.setPlainText(path.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError) as error:
+                QMessageBox.critical(dialog, "Could not reload SRT files", str(error))
+                return False
+            return True
+
+        actions = QHBoxLayout()
+        reload_button = QPushButton("Reload previews")
+        reload_button.clicked.connect(refresh_previews)
+        verify_button = QPushButton("Translation verified — continue")
+        verify_button.setObjectName("accent")
+        discard_button = QPushButton("Discard")
+
+        def ask_for_approval() -> None:
+            if not refresh_previews():
+                return
+            try:
+                files = (
+                    ("source SRT", source.read_text(encoding="utf-8-sig")),
+                    ("final SRT", candidate.read_text(encoding="utf-8-sig")),
+                )
+            except (OSError, UnicodeError) as error:
+                QMessageBox.critical(dialog, "Could not reload SRT files", str(error))
+                return
+            for description, text in files:
+                valid, reason = app.validate_srt(text)
+                if not valid:
+                    QMessageBox.critical(
+                        dialog,
+                        "Invalid SRT",
+                        f"The {description} is invalid: {reason}",
+                    )
+                    return
+            response = QMessageBox.question(
+                dialog,
+                "Approve verified subtitles?",
+                "Have you verified the translation and edits in both files, "
+                "and do you approve final.srt for saving?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if response == QMessageBox.Yes:
+                approved["value"] = True
+                dialog.accept()
+
+        verify_button.clicked.connect(ask_for_approval)
+        discard_button.clicked.connect(dialog.reject)
+        actions.addWidget(reload_button)
+        actions.addWidget(verify_button)
+        actions.addWidget(discard_button)
+        content_layout.addLayout(actions)
+        layout.addWidget(content)
+        dialog.exec()
+        return approved["value"]
+
+    def _open_srt_for_verification(self, path: Path) -> None:
+        if not path.is_file():
+            QMessageBox.critical(
+                self,
+                "SRT file not found",
+                f"The review file no longer exists:\n{path}",
+            )
+            return
+        try:
+            if not shutil.which("xdg-open"):
+                raise FileNotFoundError("No system text editor launcher was found.")
+            subprocess.Popen(["xdg-open", str(path)])
+            self._write_log(f"Opened {path.name} in the system text editor.")
+        except OSError as error:
+            QMessageBox.critical(self, "Could not open SRT", str(error))
+
+    def _review_srt_request(self, request: dict[str, Any]) -> None:
+        import app
+
+        try:
+            output = Path(request["output"])
+            source = Path(request["source_srt"])
+            candidate = Path(request["english_srt"])
+            approved = self._show_srt_approval_dialog(output, source, candidate)
+            request["approved"] = approved
+            if not approved:
+                self._write_log(
+                    f"Deletion approved for generated subtitles: {output}"
+                )
+                return
+
+            update_library = QMessageBox.question(
+                self,
+                "Update reference library?",
+                "Add the verified source-language SRT, English SRT, and matching "
+                "WAV to the reference library?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            ) == QMessageBox.Yes
+            if not update_library:
+                self._write_log(
+                    f"Approved subtitles without updating library: {output}"
+                )
+                return
+
+            library = app.reference_library_directory()
+            label = Path(request["video"]).stem
+            counter = 2
+            while (library / label).exists():
+                label = f"{Path(request['video']).stem}-{counter}"
+                counter += 1
+            app.import_reference_entry(
+                Path(request["source_srt"]),
+                Path(request["english_srt"]),
+                Path(request["audio_wav"]),
+                label,
+                library,
+            )
+            request["library_added"] = True
+            self._refresh_reference_library_count()
+            self._write_log(
+                f"Added '{label}' to the reference library; the final SRT will "
+                "be saved beside the source media."
+            )
+        except (OSError, UnicodeError, ValueError) as error:
+            if request.get("approved"):
+                QMessageBox.critical(
+                    self,
+                    "Could not update reference library",
+                    f"{error}\n\nThe generated SRT will be kept at its final destination.",
+                )
+            else:
+                QMessageBox.critical(
+                    self,
+                    "Could not review subtitles",
+                    f"{error}\n\nThe generated SRT was not saved.",
+                )
+        finally:
+            request["completed"].set()
+
+    def _start(
+        self, videos: list[Path] | None = None, *, beside_media: bool = False
+    ) -> None:
+        import app
+
+        del beside_media
+        videos = [
+            video.expanduser()
+            for video in (self.video_paths if videos is None else videos)
+        ]
+        token = self.token.text().strip()
+        profile = self.profile_combo.currentText().strip().lower()
+        if not videos:
+            QMessageBox.critical(self, "Add media", "Add at least one media file.")
+            return
+        missing_videos = [str(video) for video in videos if not video.is_file()]
+        if missing_videos:
+            QMessageBox.critical(
+                self,
+                "Media files not found",
+                "These files are no longer available:\n" + "\n".join(missing_videos),
+            )
+            return
+        try:
+            outputs = app.subtitle_output_paths(videos)
+        except ValueError as error:
+            QMessageBox.critical(self, "Duplicate subtitle filenames", str(error))
+            return
+        if not self.model_access_accepted.isChecked():
+            QMessageBox.critical(
+                self,
+                "Model conditions not confirmed",
+                "Accept the model conditions on Hugging Face, then check the "
+                "confirmation box in ReelSubs.",
+            )
+            return
+        if not token:
+            QMessageBox.critical(
+                self,
+                "Hugging Face token required",
+                "Enter a Hugging Face token with access to the diarization model.",
+            )
+            return
+        if shutil.which("ffmpeg") is None:
+            QMessageBox.critical(
+                self,
+                "FFmpeg not found",
+                "Install FFmpeg and make sure the ffmpeg command is on PATH.",
+            )
+            return
+
+        self.start_button.setEnabled(False)
+        self.folder_button.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self._write_log(f"Starting processing for {len(videos)} media file(s)…")
+        import standard_pipeline
+
+        workers = 2 if self.parallel_queue_mode.isChecked() else 1
+        threading.Thread(
+            target=standard_pipeline.process_batch,
+            args=(self, list(zip(videos, outputs)), token, profile, workers),
+            daemon=True,
+        ).start()
+
+    def _write_log(self, text: str) -> None:
+        self.log.appendPlainText(text)
+        self.log.ensureCursorVisible()
+
+    def _drain_events(self) -> None:
+        try:
+            while True:
+                kind, message = self.events.get_nowait()
+                if kind == "review_srt":
+                    self._review_srt_request(message)
+                    continue
+                self._write_log(str(message))
+                if kind in ("done", "error"):
+                    self.progress.setRange(0, 1)
+                    self.progress.setValue(0)
+                    self.start_button.setEnabled(True)
+                    self.folder_button.setEnabled(True)
+                    if kind == "done":
+                        QMessageBox.information(self, "Complete", str(message))
+                    else:
+                        QMessageBox.critical(self, "Processing failed", str(message))
+        except queue.Empty:
+            pass
+
+
+def main() -> None:
+    import sys
+
+    qt_app = QApplication.instance() or QApplication(sys.argv)
+    qt_app.setApplicationName("ReelSubs")
+    window = ReelSubsApp()
+    window.show()
+    return_code = qt_app.exec()
+    raise SystemExit(return_code)
+
+
+if __name__ == "__main__":
+    main()

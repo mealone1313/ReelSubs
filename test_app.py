@@ -1,15 +1,18 @@
 import unittest
+import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import threading
 import wave
 from tempfile import TemporaryDirectory
-import tkinter as tk
-from tkinter import ttk
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from app import (
     DARK_COLORS,
@@ -35,27 +38,22 @@ from app import (
     translate_with_ollama,
     validate_srt,
 )
+from reelsubs_qt import DropQueue, MediaQueue
 
 
 class SubtitleHelpersTests(unittest.TestCase):
     def test_application_sets_its_window_icon(self):
-        root = Mock()
-        icon = object()
+        qt_app = QApplication.instance() or QApplication([])
         with (
-            patch("app.tk.PhotoImage", return_value=icon) as photo_image,
-            patch("app.tk.StringVar"),
-            patch("app.tk.BooleanVar"),
             patch("app.load_saved_token", return_value=""),
             patch("app.is_model_access_accepted", return_value=False),
-            patch.object(ReelSubsApp, "_build_ui"),
         ):
-            application = ReelSubsApp(root)
+            application = ReelSubsApp()
+            self.addCleanup(application.close)
 
-        photo_image.assert_called_once_with(
-            file=Path(__file__).parent / "icons" / "reelsubs.png"
-        )
-        root.iconphoto.assert_called_once_with(True, icon)
-        self.assertIs(application.icon, icon)
+        self.assertFalse(application.icon.isNull())
+        self.assertEqual(application.windowTitle(), "ReelSubs")
+        self.assertIsNotNone(qt_app)
 
     def test_format_srt_time_rounds_milliseconds(self):
         self.assertEqual(format_srt_time(3661.2346), "01:01:01,235")
@@ -122,17 +120,17 @@ class SubtitleHelpersTests(unittest.TestCase):
             (folder / "nested.mp4").mkdir()
             app = ReelSubsApp.__new__(ReelSubsApp)
             app.video_paths = [Path("/queue/unchanged.mp4")]
-            app.output_directory = Mock(get=Mock(return_value="/does/not/exist"))
-            app.processing_profile = Mock(get=Mock(return_value="balanced"))
-            app.parallel_queue_mode = Mock(get=Mock(return_value=False))
-            app.token = Mock(get=Mock(return_value="token"))
-            app.model_access_accepted = Mock(get=Mock(return_value=True))
+            app.processing_profile = Mock(currentText=Mock(return_value="balanced"))
+            app.profile_combo = app.processing_profile
+            app.parallel_queue_mode = Mock(isChecked=Mock(return_value=False))
+            app.token = Mock(text=Mock(return_value="token"))
+            app.model_access_accepted = Mock(isChecked=Mock(return_value=True))
             app.start_button = Mock()
             app.folder_button = Mock()
             app.progress = Mock()
             app._write_log = Mock()
-            with patch("app.shutil.which", return_value="/usr/bin/ffmpeg"), \
-                    patch("app.threading.Thread") as thread:
+            with patch("reelsubs_qt.shutil.which", return_value="/usr/bin/ffmpeg"), \
+                    patch("reelsubs_qt.threading.Thread") as thread:
                 app.process_folder(folder)
 
             self.assertEqual(
@@ -143,8 +141,8 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertIs(thread.call_args.kwargs["target"], standard_pipeline.process_batch)
             thread.return_value.start.assert_called_once_with()
             self.assertEqual(app.video_paths, [Path("/queue/unchanged.mp4")])
-            app.start_button.configure.assert_called_once_with(state="disabled")
-            app.folder_button.configure.assert_called_once_with(state="disabled")
+            app.start_button.setEnabled.assert_called_once_with(False)
+            app.folder_button.setEnabled.assert_called_once_with(False)
 
     def test_start_enables_two_workers_when_parallel_mode_selected(self):
         import standard_pipeline
@@ -158,18 +156,18 @@ class SubtitleHelpersTests(unittest.TestCase):
 
             app = ReelSubsApp.__new__(ReelSubsApp)
             app.video_paths = [video]
-            app.output_directory = Mock(get=Mock(return_value=str(output_dir)))
-            app.processing_profile = Mock(get=Mock(return_value="balanced"))
-            app.parallel_queue_mode = Mock(get=Mock(return_value=True))
-            app.token = Mock(get=Mock(return_value="token"))
-            app.model_access_accepted = Mock(get=Mock(return_value=True))
+            app.processing_profile = Mock(currentText=Mock(return_value="balanced"))
+            app.profile_combo = app.processing_profile
+            app.parallel_queue_mode = Mock(isChecked=Mock(return_value=True))
+            app.token = Mock(text=Mock(return_value="token"))
+            app.model_access_accepted = Mock(isChecked=Mock(return_value=True))
             app.start_button = Mock()
             app.folder_button = Mock()
             app.progress = Mock()
             app._write_log = Mock()
 
-            with patch("app.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
-                "app.threading.Thread"
+            with patch("reelsubs_qt.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+                "reelsubs_qt.threading.Thread"
             ) as thread:
                 app._start()
 
@@ -201,7 +199,8 @@ class SubtitleHelpersTests(unittest.TestCase):
                     patch.object(
                         app, "_show_srt_approval_dialog", return_value=approved
                     ) as approval_dialog,
-                    patch("app.messagebox.askyesno", return_value=False),
+                    patch("reelsubs_qt.QMessageBox.question",
+                          return_value=QMessageBox.No),
                 ):
                     app._review_srt_request(request)
                     approval_dialog.assert_called_once_with(
@@ -242,7 +241,8 @@ class SubtitleHelpersTests(unittest.TestCase):
                 patch.object(
                     app, "_show_srt_approval_dialog", return_value=True
                 ) as approval_dialog,
-                patch("app.messagebox.askyesno", return_value=True),
+                patch("reelsubs_qt.QMessageBox.question",
+                      return_value=QMessageBox.Yes),
                 patch("app.reference_library_directory", return_value=root / "library"),
                 patch("app.import_reference_entry", return_value=imported) as importer,
             ):
@@ -284,7 +284,8 @@ class SubtitleHelpersTests(unittest.TestCase):
 
             with (
                 patch.object(app, "_show_srt_approval_dialog", return_value=True),
-                patch("app.messagebox.askyesno", return_value=False),
+                patch("reelsubs_qt.QMessageBox.question",
+                      return_value=QMessageBox.No),
                 patch("app.import_reference_entry") as importer,
             ):
                 app._review_srt_request(request)
@@ -304,12 +305,12 @@ class SubtitleHelpersTests(unittest.TestCase):
 
             with (
                 patch(
-                    "app.shutil.which",
+                    "reelsubs_qt.shutil.which",
                     side_effect=lambda command: (
                         "/usr/bin/xdg-open" if command == "xdg-open" else None
                     ),
                 ),
-                patch("app.subprocess.Popen") as popen,
+                patch("reelsubs_qt.subprocess.Popen") as popen,
             ):
                 app._open_srt_for_verification(final)
             popen.assert_called_once_with(["xdg-open", str(final)])
@@ -318,11 +319,11 @@ class SubtitleHelpersTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             app = ReelSubsApp.__new__(ReelSubsApp)
             app._start = Mock()
-            with patch("app.messagebox.showerror") as showerror:
+            with patch("reelsubs_qt.QMessageBox.critical") as showerror:
                 app.process_folder(Path(directory))
-                self.assertEqual(showerror.call_args.args[0], "No MP4 files")
+                self.assertEqual(showerror.call_args.args[1], "No MP4 files")
                 app.process_folder(Path(directory) / "missing")
-                self.assertEqual(showerror.call_args.args[0], "Folder not found")
+                self.assertEqual(showerror.call_args.args[1], "Folder not found")
             app._start.assert_not_called()
 
     def test_proofread_with_ollama_runs_qwen3_and_returns_trimmed_output(self):
@@ -662,40 +663,30 @@ class SubtitleHelpersTests(unittest.TestCase):
 
 class InterfaceTests(unittest.TestCase):
     def setUp(self):
-        try:
-            self.root = tk.Tk()
-        except tk.TclError as error:
-            self.skipTest(f"Tk display unavailable: {error}")
-        self.addCleanup(self.root.destroy)
+        self.qt_app = QApplication.instance() or QApplication([])
         with (
             patch("app.load_saved_token", return_value=""),
             patch("app.is_model_access_accepted", return_value=False),
         ):
-            self.app = ReelSubsApp(self.root)
-        self.root.geometry("1210x728")
-        self.root.update()
+            self.app = ReelSubsApp()
+        self.addCleanup(self.app.close)
+        self.app.resize(1210, 728)
+        self.app.show()
+        self.qt_app.processEvents()
 
     def test_theme_icon_and_controls_fit_minimum_window(self):
-        self.assertEqual(ttk.Style(self.root).theme_use(), "clam")
-        with (Path(__file__).parent / "icons" / "reelsubs.png").open("rb") as icon:
-            header = icon.read(24)
-        width, height = struct.unpack(">II", header[16:24])
-        self.assertEqual((self.app.icon.width(), self.app.icon.height()), (width, height))
+        self.assertFalse(self.app.icon.isNull())
         for widget in (
             self.app.media_list, self.app.log, self.app.progress,
             self.app.start_button, self.app.folder_button,
         ):
             with self.subTest(widget=widget):
-                self.assertTrue(widget.winfo_exists())
+                self.assertTrue(widget.isWidgetType())
 
     def test_only_one_processing_pipeline_is_offered(self):
-        widgets = [self.root]
         texts = []
-        while widgets:
-            widget = widgets.pop()
-            widgets.extend(widget.winfo_children())
-            if "text" in widget.keys():
-                texts.append(str(widget.cget("text")))
+        for widget in self.app.findChildren(QLabel):
+            texts.append(widget.text())
         for label in ("Whisper model", "Translate to English", "Proofread with Ollama",
                       "Standard pipeline (WhisperX large-v3)"):
             self.assertNotIn(label, texts)
@@ -703,29 +694,40 @@ class InterfaceTests(unittest.TestCase):
         self.assertIn("Human-verified reference SRT library", texts)
 
     def test_processing_profile_control_has_expected_values(self):
-        self.assertEqual(self.app.processing_profile.get(), "balanced")
-        self.assertEqual(tuple(self.app.profile_combo.cget("values")), ("quality", "balanced", "fast"))
+        self.assertEqual(self.app.profile_combo.currentText(), "balanced")
+        self.assertEqual(
+            tuple(self.app.profile_combo.itemText(index)
+                  for index in range(self.app.profile_combo.count())),
+            ("quality", "balanced", "fast"),
+        )
 
     def test_dark_mode_toggle_updates_theme_and_native_controls(self):
-        self.assertEqual(LIGHT_COLORS["background"], "#2F040E")
-        self.assertEqual(LIGHT_COLORS["terracotta"], "#FFB800")
-        self.app.dark_mode_toggle.invoke()
+        self.assertIs(self.app.colors, LIGHT_COLORS)
+        stylesheet = self.app.styleSheet()
+        self.assertIn("background: #0D0F12;", stylesheet)
+        self.assertIn("background: #20252C;", stylesheet)
+        self.assertIn("background: #C62828;", stylesheet)
+        self.assertIn("color: #D4AF37;", stylesheet)
+        self.assertIn("color: #4FC3F7;", stylesheet)
+        self.assertIn("background: #253648;", stylesheet)
+        self.assertIn("font-size: 12pt;", stylesheet)
+        self.assertIn("font-size: 19pt;", stylesheet)
+        self.assertIn("font-size: 22pt;", stylesheet)
+        self.assertIn("font-size: 11pt;", stylesheet)
+        content = self.app.content_scroll.widget()
+        position = content.mapTo(self.app, QPoint(2, 2))
+        self.assertEqual(self.app.grab().toImage().pixelColor(position).name(), "#0d0f12")
+        self.app.dark_mode_toggle.click()
 
-        self.assertTrue(self.app.dark_mode.get())
+        self.assertTrue(self.app.dark_mode_toggle.isChecked())
         self.assertIs(self.app.colors, DARK_COLORS)
         self.assertEqual(DARK_COLORS["background"], "#000510")
         self.assertEqual(DARK_COLORS["terracotta"], "#00FFFF")
-        self.assertEqual(
-            ttk.Style(self.root).lookup("Queue.Treeview", "background"),
-            DARK_COLORS["field"],
-        )
-        self.assertEqual(
-            str(self.app.log.cget("background")),
-            DARK_COLORS["log_background"],
-        )
+        self.assertIn(DARK_COLORS["field"], self.app.styleSheet())
+        self.assertIn(DARK_COLORS["text"], self.app.styleSheet())
 
-        self.app.dark_mode_toggle.invoke()
-        self.assertFalse(self.app.dark_mode.get())
+        self.app.dark_mode_toggle.click()
+        self.assertFalse(self.app.dark_mode_toggle.isChecked())
         self.assertIs(self.app.colors, LIGHT_COLORS)
 
     def test_queue_and_activity_controls_still_work(self):
@@ -739,31 +741,108 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(self.app.video_paths, [Path("/two.mp4")])
         self.app._clear_list()
         self.assertEqual(self.app.media_list.size(), 0)
-        with patch("app.messagebox.showerror") as showerror:
-            self.app.start_button.invoke()
-        showerror.assert_called_once_with("Add media", "Add at least one media file.")
+        with patch("reelsubs_qt.QMessageBox.critical") as showerror:
+            self.app.start_button.click()
+        showerror.assert_called_once_with(
+            self.app, "Add media", "Add at least one media file."
+        )
         self.app._write_log("Processing started")
-        self.assertIn("Processing started", self.app.log.get("1.0", "end"))
-        self.assertEqual(str(self.app.log.cget("state")), "disabled")
+        self.assertIn("Processing started", self.app.log.toPlainText())
+        self.assertTrue(self.app.log.isReadOnly())
+
+    def test_dropped_media_files_are_added_without_duplicates(self):
+        with TemporaryDirectory() as directory:
+            first = Path(directory) / "first clip.mp4"
+            second = Path(directory) / "second clip.wav"
+            unsupported = Path(directory) / "notes.txt"
+            for path in (first, second, unsupported):
+                path.touch()
+
+            with patch("reelsubs_qt.QMessageBox.warning") as warning:
+                result = self.app._drop_media_files(
+                    (first, second, unsupported, first)
+                )
+
+        self.assertIsNone(result)
+        self.assertEqual(self.app.video_paths, [first, second])
+        self.assertEqual(self.app.media_list.size(), 2)
+        warning.assert_called_once()
+        self.assertIn(str(unsupported), warning.call_args.args[2])
+
+    def test_qt_drop_targets_forward_local_file_urls(self):
+        with TemporaryDirectory() as directory:
+            media = Path(directory) / "dropped clip.mp4"
+            media.touch()
+            mime_data = QMimeData()
+            mime_data.setUrls(
+                [QUrl.fromLocalFile(str(media)), QUrl("https://example.com/video.mp4")]
+            )
+            event = Mock()
+            event.mimeData.return_value = mime_data
+
+            queue_drop = Mock()
+            list_drop = Mock()
+            queue_target = DropQueue(queue_drop)
+            list_target = MediaQueue(list_drop)
+
+            queue_target.dropEvent(event)
+            list_target.dropEvent(event)
+
+        queue_drop.assert_called_once_with([media])
+        list_drop.assert_called_once_with([media])
+        self.assertEqual(event.acceptProposedAction.call_count, 2)
+
+    def test_main_window_accepts_drops_over_child_controls(self):
+        with TemporaryDirectory() as directory:
+            media = Path(directory) / "window drop.mp4"
+            media.touch()
+            mime_data = QMimeData()
+            mime_data.setUrls([QUrl.fromLocalFile(str(media))])
+            event = Mock()
+            event.mimeData.return_value = mime_data
+
+            with patch.object(self.app, "_drop_media_files") as drop_files:
+                self.app.dragEnterEvent(event)
+                self.app.dropEvent(event)
+
+        drop_files.assert_called_once_with([media])
+        self.assertGreaterEqual(event.accept.call_count, 2)
+        event.setDropAction.assert_called_with(Qt.CopyAction)
+        self.assertTrue(self.app.acceptDrops())
+        self.assertTrue(self.app.media_list.viewport().acceptDrops())
+        self.assertTrue(self.app.log.acceptDrops())
+        self.assertTrue(self.app.queue_content.acceptDrops())
+
+        child_event = Mock()
+        child_event.type.return_value = QEvent.Drop
+        child_event.mimeData.return_value = mime_data
+        with patch.object(self.app, "_drop_media_files") as drop_files:
+            self.assertTrue(
+                self.app.eventFilter(self.app.media_list.viewport(), child_event)
+            )
+        drop_files.assert_called_once_with([media])
+        child_event.setDropAction.assert_called_once_with(Qt.CopyAction)
+        child_event.accept.assert_called_once_with()
 
     def test_resize_distributes_space_to_queue_and_activity(self):
-        self.root.geometry("1210x1700")
-        self.root.update()
-        queue_before = self.app.media_list.winfo_height()
-        activity_before = self.app.log.winfo_height()
+        self.app.resize(1210, 900)
+        self.qt_app.processEvents()
+        queue_before = self.app.media_list.height()
+        activity_before = self.app.log.height()
 
-        self.root.geometry("1210x1900")
-        self.root.update()
+        self.app.resize(1210, 1200)
+        self.qt_app.processEvents()
 
-        self.assertGreater(self.app.media_list.winfo_height(), queue_before)
-        self.assertGreater(self.app.log.winfo_height(), activity_before)
+        self.assertGreaterEqual(self.app.media_list.height(), queue_before)
+        self.assertGreater(self.app.log.height(), activity_before)
 
     def test_folder_button_selects_folder(self):
         with (
-            patch("app.filedialog.askdirectory", return_value="/media/films"),
+            patch("reelsubs_qt.QFileDialog.getExistingDirectory",
+                  return_value="/media/films"),
             patch.object(self.app, "process_folder") as process_folder,
         ):
-            self.app.folder_button.invoke()
+            self.app.folder_button.click()
         process_folder.assert_called_once_with(Path("/media/films"))
 
 

@@ -9,6 +9,7 @@ mkdir -p "$OUTPUT_DIR"
 tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     --transform='s,^,ReelSubs/,' \
     app.py \
+    reelsubs_qt.py \
     standard_pipeline.py \
     icons/reelsubs.png \
     install.sh \
