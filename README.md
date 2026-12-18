@@ -227,6 +227,22 @@ with the offscreen platform and do not require a graphical display:
 python3 -m unittest -v
 ```
 
+## Benchmark KPI scorecard
+
+Generate the KPI scorecard for a benchmark batch with:
+
+```bash
+python3 generate_kpi_scorecard.py "Organized results/Reports/benchmark-v1/20261122-213823"
+```
+
+The command writes `kpi_scorecard.json` in the provided batch folder. It
+validates required KPI artifacts, calculates the composite quality score and
+band, and produces deterministic JSON. For missing or invalid required values,
+the command exits with a clear error.
+
+Use [WEEKLY_BENCHMARK_CHECKLIST.md](WEEKLY_BENCHMARK_CHECKLIST.md) for the
+required weekly benchmark steps.
+
 ## Notes
 
 - PyTorch and model downloads are large. The pipeline runs Demucs and WhisperX
