@@ -156,7 +156,7 @@ class StandardPipelineTests(unittest.TestCase):
             response = {"translations": [{"id": 1, "text": "Hello."}]}
             with patch.object(pipeline.urllib.request, "urlopen", return_value=FakeResponse(response)):
                 translated = pipeline.translate_source(source, "fr", work)
-            self.assertTrue(pipeline.app.structure_matches(source, translated))
+            self.assertTrue(pipeline.reelsubs_core.structure_matches(source, translated))
             self.assertIn("Hello.", translated)
         with tempfile.TemporaryDirectory() as directory:
             response = {"translations": [{"id": 2, "text": "Hello."}]}
@@ -555,14 +555,14 @@ class StandardPipelineTests(unittest.TestCase):
     def test_rejects_qwen_timestamp_changes(self):
         source = "1\n00:00:01,000 --> 00:00:03,000\n[Speaker 1] Hello.\n"
         altered = source.replace("03,000", "04,000")
-        self.assertFalse(pipeline.app.structure_matches(source, altered))
+        self.assertFalse(pipeline.reelsubs_core.structure_matches(source, altered))
 
     def test_subtitle_with_only_speaker_label_is_rejected(self):
         with self.assertRaises(ValueError):
             pipeline.parse_srt("1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1]\n")
 
     def test_queue_always_uses_standard_pipeline(self):
-        from app import ReelSubsApp
+        from reelsubs_qt import ReelSubsApp
         with tempfile.TemporaryDirectory() as directory:
             media = Path(directory) / "media.mp4"
             media.touch()
@@ -621,10 +621,10 @@ class StandardPipelineTests(unittest.TestCase):
                 ),
                 patch.object(pipeline.shutil, "which", return_value="/usr/bin/mock"),
                 patch.object(pipeline, "whisperx_executable", return_value="/whisperx"),
-                patch.object(pipeline.app, "check_ollama", return_value=(True, "ready")),
-                patch.object(pipeline.app, "ensure_torchaudio_legacy_io"),
-                patch.object(pipeline.app, "ensure_huggingface_hub_auth_compatibility"),
-                patch.object(pipeline.app, "ensure_pyannote_checkpoint_compatibility"),
+                patch.object(pipeline.reelsubs_core, "check_ollama", return_value=(True, "ready")),
+                patch.object(pipeline.reelsubs_core, "ensure_torchaudio_legacy_io"),
+                patch.object(pipeline.reelsubs_core, "ensure_huggingface_hub_auth_compatibility"),
+                patch.object(pipeline.reelsubs_core, "ensure_pyannote_checkpoint_compatibility"),
                 patch.object(pipeline, "process", side_effect=create_output),
             ):
                 pipeline.process_batch(gui, jobs, "token", "balanced", max_workers=2)

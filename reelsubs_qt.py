@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable
 
+import reelsubs_core
 from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QDesktopServices,
@@ -164,15 +165,14 @@ class MediaQueue(QTreeWidget):
 
 class ReelSubsApp(QMainWindow):
     def __init__(self, parent: QWidget | None = None) -> None:
-        import app
 
         super().__init__(parent)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.video_paths: list[Path] = []
         self.output_directory = ""
-        self.colors = app.LIGHT_COLORS
-        self.token_value = app.load_saved_token()
-        self.model_access_value = app.is_model_access_accepted()
+        self.colors = reelsubs_core.LIGHT_COLORS
+        self.token_value = reelsubs_core.load_saved_token()
+        self.model_access_value = reelsubs_core.is_model_access_accepted()
         self.drag_and_drop_enabled = True
         self.setWindowTitle("ReelSubs")
         self.setWindowIcon(QIcon(str(Path(__file__).parent / "icons" / "reelsubs.png")))
@@ -585,9 +585,8 @@ class ReelSubsApp(QMainWindow):
         self._configure_theme()
 
     def _toggle_dark_mode(self, enabled: bool) -> None:
-        import app
 
-        self.colors = app.DARK_COLORS if enabled else app.LIGHT_COLORS
+        self.colors = reelsubs_core.DARK_COLORS if enabled else reelsubs_core.LIGHT_COLORS
         self._configure_theme()
 
     def _choose_input(self) -> None:
@@ -604,13 +603,12 @@ class ReelSubsApp(QMainWindow):
         return added
 
     def _drop_media_files(self, paths: Iterable[str | Path]) -> None:
-        import app
 
         normalized = [Path(path).expanduser() for path in paths]
         accepted = [
             path
             for path in normalized
-            if path.is_file() and path.suffix.lower() in app.MEDIA_EXTENSIONS
+            if path.is_file() and path.suffix.lower() in reelsubs_core.MEDIA_EXTENSIONS
         ]
         rejected = [path for path in normalized if path not in accepted]
         added = self._add_media_paths(accepted)
@@ -629,9 +627,8 @@ class ReelSubsApp(QMainWindow):
             )
 
     def _choose_media_files(self) -> tuple[str, ...]:
-        import app
 
-        extensions = " ".join(f"*{suffix}" for suffix in sorted(app.MEDIA_EXTENSIONS))
+        extensions = " ".join(f"*{suffix}" for suffix in sorted(reelsubs_core.MEDIA_EXTENSIONS))
         selected, _ = QFileDialog.getOpenFileNames(
             self,
             "Add media files",
@@ -665,16 +662,14 @@ class ReelSubsApp(QMainWindow):
             self.process_folder(Path(selected))
 
     def _refresh_reference_library_count(self) -> None:
-        import app
 
-        count = len(app.reference_library_entries())
+        count = len(reelsubs_core.reference_library_entries())
         self.reference_library_count.setText(
             f"{count} saved reference{'s' if count != 1 else ''} "
             "(source.srt, english.srt, audio.wav)"
         )
 
     def _import_reference_entry(self) -> None:
-        import app
 
         source, _ = QFileDialog.getOpenFileName(
             self,
@@ -709,7 +704,7 @@ class ReelSubsApp(QMainWindow):
         if not accepted or not label:
             return
         try:
-            destination = app.import_reference_entry(
+            destination = reelsubs_core.import_reference_entry(
                 Path(source), Path(english), Path(audio), label
             )
         except (OSError, UnicodeError, ValueError) as error:
@@ -724,9 +719,8 @@ class ReelSubsApp(QMainWindow):
         )
 
     def _open_reference_library(self) -> None:
-        import app
 
-        library = app.reference_library_directory()
+        library = reelsubs_core.reference_library_directory()
         try:
             library.mkdir(mode=0o700, parents=True, exist_ok=True)
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(library))):
@@ -751,10 +745,9 @@ class ReelSubsApp(QMainWindow):
         self._start(videos, beside_media=True)
 
     def _save_model_access_acceptance(self, accepted: bool) -> None:
-        import app
 
         try:
-            app.save_model_access_acceptance(accepted)
+            reelsubs_core.save_model_access_acceptance(accepted)
         except OSError as error:
             QMessageBox.critical(
                 self,
@@ -762,13 +755,12 @@ class ReelSubsApp(QMainWindow):
                 f"Unable to update the local acceptance record: {error}",
             )
             self.model_access_accepted.blockSignals(True)
-            self.model_access_accepted.setChecked(app.is_model_access_accepted())
+            self.model_access_accepted.setChecked(reelsubs_core.is_model_access_accepted())
             self.model_access_accepted.blockSignals(False)
 
     def _show_srt_approval_dialog(
         self, output: Path, source: Path, candidate: Path
     ) -> bool:
-        import app
 
         dialog = QDialog(self)
         dialog.setWindowTitle("Verify translations before approval")
@@ -840,7 +832,7 @@ class ReelSubsApp(QMainWindow):
                 QMessageBox.critical(dialog, "Could not reload SRT files", str(error))
                 return
             for description, text in files:
-                valid, reason = app.validate_srt(text)
+                valid, reason = reelsubs_core.validate_srt(text)
                 if not valid:
                     QMessageBox.critical(
                         dialog,
@@ -887,7 +879,6 @@ class ReelSubsApp(QMainWindow):
             QMessageBox.critical(self, "Could not open SRT", str(error))
 
     def _review_srt_request(self, request: dict[str, Any]) -> None:
-        import app
 
         try:
             output = Path(request["output"])
@@ -915,13 +906,13 @@ class ReelSubsApp(QMainWindow):
                 )
                 return
 
-            library = app.reference_library_directory()
+            library = reelsubs_core.reference_library_directory()
             label = Path(request["video"]).stem
             counter = 2
             while (library / label).exists():
                 label = f"{Path(request['video']).stem}-{counter}"
                 counter += 1
-            app.import_reference_entry(
+            reelsubs_core.import_reference_entry(
                 Path(request["source_srt"]),
                 Path(request["english_srt"]),
                 Path(request["audio_wav"]),
@@ -953,7 +944,6 @@ class ReelSubsApp(QMainWindow):
     def _start(
         self, videos: list[Path] | None = None, *, beside_media: bool = False
     ) -> None:
-        import app
 
         del beside_media
         videos = [
@@ -974,7 +964,7 @@ class ReelSubsApp(QMainWindow):
             )
             return
         try:
-            outputs = app.subtitle_output_paths(videos)
+            outputs = reelsubs_core.subtitle_output_paths(videos)
         except ValueError as error:
             QMessageBox.critical(self, "Duplicate subtitle filenames", str(error))
             return

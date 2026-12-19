@@ -14,10 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
-from app import (
+from reelsubs_core import (
     DARK_COLORS,
     LIGHT_COLORS,
-    ReelSubsApp,
     build_srt,
     config_directory,
     ensure_huggingface_hub_auth_compatibility,
@@ -38,15 +37,15 @@ from app import (
     translate_with_ollama,
     validate_srt,
 )
-from reelsubs_qt import DropQueue, MediaQueue
+from reelsubs_qt import DropQueue, MediaQueue, ReelSubsApp
 
 
 class SubtitleHelpersTests(unittest.TestCase):
     def test_application_sets_its_window_icon(self):
         qt_app = QApplication.instance() or QApplication([])
         with (
-            patch("app.load_saved_token", return_value=""),
-            patch("app.is_model_access_accepted", return_value=False),
+            patch("reelsubs_core.load_saved_token", return_value=""),
+            patch("reelsubs_core.is_model_access_accepted", return_value=False),
         ):
             application = ReelSubsApp()
             self.addCleanup(application.close)
@@ -243,8 +242,8 @@ class SubtitleHelpersTests(unittest.TestCase):
                 ) as approval_dialog,
                 patch("reelsubs_qt.QMessageBox.question",
                       return_value=QMessageBox.Yes),
-                patch("app.reference_library_directory", return_value=root / "library"),
-                patch("app.import_reference_entry", return_value=imported) as importer,
+                patch("reelsubs_core.reference_library_directory", return_value=root / "library"),
+                patch("reelsubs_core.import_reference_entry", return_value=imported) as importer,
             ):
                 app._review_srt_request(request)
                 approval_dialog.assert_called_once_with(output, source, english)
@@ -286,7 +285,7 @@ class SubtitleHelpersTests(unittest.TestCase):
                 patch.object(app, "_show_srt_approval_dialog", return_value=True),
                 patch("reelsubs_qt.QMessageBox.question",
                       return_value=QMessageBox.No),
-                patch("app.import_reference_entry") as importer,
+                patch("reelsubs_core.import_reference_entry") as importer,
             ):
                 app._review_srt_request(request)
 
@@ -330,7 +329,7 @@ class SubtitleHelpersTests(unittest.TestCase):
         srt_text = "1\n00:00:01,000 --> 00:00:02,000\nHello.\n"
         result = Mock(stdout="  " + srt_text + "\n")
 
-        with patch("app.subprocess.run", return_value=result) as run:
+        with patch("reelsubs_core.subprocess.run", return_value=result) as run:
             proofread = proofread_with_ollama(srt_text)
 
         self.assertEqual(proofread, srt_text.strip())
@@ -360,7 +359,7 @@ class SubtitleHelpersTests(unittest.TestCase):
             with self.subTest(message=message):
                 kwargs = ({"side_effect": outcome} if isinstance(outcome, BaseException)
                           else {"return_value": outcome})
-                with patch("app.subprocess.run", **kwargs):
+                with patch("reelsubs_core.subprocess.run", **kwargs):
                     ok, status = check_ollama()
                 self.assertEqual(ok, ready)
                 self.assertIn(message, status)
@@ -369,7 +368,7 @@ class SubtitleHelpersTests(unittest.TestCase):
         srt_text = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n"
         result = Mock(stdout=srt_text)
 
-        with patch("app.subprocess.run", return_value=result) as run:
+        with patch("reelsubs_core.subprocess.run", return_value=result) as run:
             translate_with_ollama(srt_text, "Spanish")
 
         args, kwargs = run.call_args
@@ -521,7 +520,7 @@ class SubtitleHelpersTests(unittest.TestCase):
 
     def test_config_directory_defaults_to_user_config(self):
         with patch.dict("os.environ", {}, clear=True), patch(
-            "app.Path.home", return_value=Path("/home/test-user")
+            "reelsubs_core.Path.home", return_value=Path("/home/test-user")
         ):
             self.assertEqual(
                 config_directory(), Path("/home/test-user/.config/ReelSubs")
@@ -665,8 +664,8 @@ class InterfaceTests(unittest.TestCase):
     def setUp(self):
         self.qt_app = QApplication.instance() or QApplication([])
         with (
-            patch("app.load_saved_token", return_value=""),
-            patch("app.is_model_access_accepted", return_value=False),
+            patch("reelsubs_core.load_saved_token", return_value=""),
+            patch("reelsubs_core.is_model_access_accepted", return_value=False),
         ):
             self.app = ReelSubsApp()
         self.addCleanup(self.app.close)

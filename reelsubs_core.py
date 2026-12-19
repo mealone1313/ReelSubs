@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""Shared ReelSubs processing, subtitle, and configuration helpers."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+SRT_TIMESTAMP_PATTERN = re.compile(
+    r"^\d{2}:\d{2}:\d{2},\d{3}\s-->\s\d{2}:\d{2}:\d{2},\d{3}$"
+)
+MEDIA_EXTENSIONS = {
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v",
+    ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
+}
+
+LIGHT_COLORS = {
+    "background": "#0D0F12",
+    "panel": "#20252C",
+    "panel_accent": "#2A313A",
+    "sidebar": "#15181D",
+    "selection": "#253648",
+    "field": "#0D0F12",
+    "text": "#F5F7FA",
+    "text_on_accent": "#F5F7FA",
+    "muted": "#9AA4B2",
+    "terracotta": "#D4AF37",
+    "primary": "#C62828",
+    "primary_hover": "#A92323",
+    "accent": "#4FC3F7",
+    "amber": "#D4AF37",
+    "border": "#343B45",
+    "disabled": "#9AA4B2",
+}
+
+DARK_COLORS = {
+    "background": "#000510",
+    "panel": "#1F1F2E",
+    "panel_accent": "#00BFFF",
+    "sidebar": "#1F1F2E",
+    "selection": "#00BFFF",
+    "field": "#0B1020",
+    "text": "#ADD8E6",
+    "text_on_accent": "#000510",
+    "muted": "#85AAB7",
+    "terracotta": "#00FFFF",
+    "primary": "#00FFFF",
+    "primary_hover": "#FF1493",
+    "accent": "#00FFFF",
+    "amber": "#FF1493",
+    "border": "#3B4561",
+    "disabled": "#61717C",
+}
+
+
+def format_srt_time(seconds: float) -> str:
+    """Format seconds as an SRT timestamp, rounding to the nearest millisecond."""
+    milliseconds = max(0, round(seconds * 1000))
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    whole_seconds, milliseconds = divmod(remainder, 1000)
+    return f"{hours:02}:{minutes:02}:{whole_seconds:02},{milliseconds:03}"
+
+
+def speaker_for_segment(
+    start: float, end: float, turns: list[tuple[float, float, str]]
+) -> str:
+    """Return the speaker with the greatest time overlap with a transcript segment."""
+    best_speaker = "UNKNOWN"
+    greatest_overlap = 0.0
+    for turn_start, turn_end, speaker in turns:
+        overlap = max(0.0, min(end, turn_end) - max(start, turn_start))
+        if overlap > greatest_overlap:
+            greatest_overlap = overlap
+            best_speaker = speaker
+    return best_speaker
+
+
+def build_srt(
+    segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]
+) -> str:
+    entries = []
+    for segment in segments:
+        start = float(segment["start"])
+        end = float(segment["end"])
+        text = str(segment["text"]).strip()
+        speaker = speaker_for_segment(start, end, turns)
+        if speaker.startswith("SPEAKER_"):
+            number = int(speaker.replace("SPEAKER_", "")) + 1
+            speaker = f"Speaker {number}"
+        entries.append(
+            f"{len(entries) + 1}\n"
+            f"{format_srt_time(start)} --> {format_srt_time(end)}\n"
+            f"[{speaker}] {text}\n"
+        )
+    return "\n".join(entries)
+
+
+def validate_srt(text: str) -> tuple[bool, str]:
+    text = text.lstrip("\ufeff").strip()
+    if not text:
+        return False, "Subtitle file is empty."
+
+    blocks = re.split(r"\n\s*\n", text)
+    if not blocks:
+        return False, "No subtitle entries found."
+
+    for expected_index, block in enumerate(blocks, start=1):
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if len(lines) < 3:
+            return False, f"Subtitle {expected_index} is incomplete."
+        try:
+            actual_index = int(lines[0])
+        except ValueError:
+            return False, f"Subtitle {expected_index} has an invalid index."
+        if actual_index != expected_index:
+            return False, f"Expected subtitle {expected_index}, found {actual_index}."
+        if not SRT_TIMESTAMP_PATTERN.match(lines[1]):
+            return False, f"Subtitle {expected_index} has an invalid timestamp."
+    return True, "Valid SRT."
+
+
+LANGUAGE_NAMES = {
+    "ar": "Arabic", "de": "German", "en": "English", "es": "Spanish",
+    "fr": "French", "hi": "Hindi", "it": "Italian", "ja": "Japanese",
+    "ko": "Korean", "nl": "Dutch", "pl": "Polish", "pt": "Portuguese",
+    "ru": "Russian", "tr": "Turkish", "uk": "Ukrainian", "zh": "Chinese",
+}
+
+
+def language_name(code: str) -> str:
+    return LANGUAGE_NAMES.get(code, code)
+
+
+def run_ollama(prompt: str) -> str:
+    result = subprocess.run(
+        ["ollama", "run", "qwen3", "--think=false"],
+        input=prompt,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    return result.stdout.strip()
+
+
+def check_ollama() -> tuple[bool, str]:
+    """Report whether the Ollama command, its server and the qwen3 model are usable."""
+    try:
+        result = subprocess.run(
+            ["ollama", "list"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+    except FileNotFoundError:
+        return False, "the ollama command was not found on PATH"
+    except subprocess.TimeoutExpired:
+        return False, "the Ollama server did not respond"
+    except subprocess.CalledProcessError as error:
+        details = (error.stderr or "").strip() or str(error)
+        return False, f"the Ollama server is not running ({details})"
+    if not re.search(r"^qwen3(:|\s)", result.stdout, re.MULTILINE):
+        return False, "the qwen3 model is not installed (run: ollama pull qwen3)"
+    return True, "Ollama and qwen3 are ready"
+
+
+def proofread_with_ollama(srt_text: str, language: str = "English") -> str:
+    prompt = f"""
+You are a professional subtitle editor.
+
+Proofread this subtitle file.
+
+RULES:
+
+1. Preserve all subtitle numbers exactly.
+2. Preserve all timestamps exactly.
+3. Preserve all speaker labels exactly.
+4. Do not add or remove subtitle entries.
+5. Correct {language} grammar and spelling.
+6. Improve awkward translations.
+7. Keep subtitle text concise and natural.
+8. Keep line lengths suitable for reading.
+9. Mark subtitle lines that appear to be television audio, radio broadcasts,
+   advertising, song lyrics, or other background media by appending the exact
+   tag (BACKGROUND) to the subtitle text.
+10. Do not modify timestamps or speaker labels when adding this tag.
+11. Return ONLY the complete corrected SRT file.
+12. Do NOT include explanations.
+13. Do NOT include markdown.
+14. Do NOT include code fences.
+
+SRT FILE:
+
+{srt_text}
+"""
+
+    return run_ollama(prompt)
+
+
+def translate_with_ollama(srt_text: str, language: str) -> str:
+    prompt = f"""
+You are a professional subtitle translator.
+
+Translate the text of this {language} subtitle file into natural English.
+
+RULES:
+
+1. Preserve all subtitle numbers exactly.
+2. Preserve all timestamps exactly.
+3. Preserve all speaker labels such as [Speaker 1] exactly.
+4. Preserve every (BACKGROUND) tag exactly wherever it appears.
+5. Do not add or remove subtitle entries.
+6. Translate meaning faithfully; do not summarize or invent content.
+7. Preserve the tense, mood, and meaning of each sentence exactly. Do not
+   change present to past or future, or the reverse. For example,
+   "vamos a caminar" means "we are going to walk", not "we were going to walk".
+8. Translate each subtitle on its own; do not merge or split entries.
+9. Keep subtitle text concise and natural.
+10. Return ONLY the complete translated SRT file.
+11. Do NOT include explanations.
+12. Do NOT include markdown.
+13. Do NOT include code fences.
+
+SRT FILE:
+
+{srt_text}
+"""
+
+    return run_ollama(prompt)
+
+
+def structure_matches(source_srt: str, new_srt: str) -> bool:
+    """Check that numbers, timestamps and speaker labels survived editing."""
+
+    def skeleton(text: str) -> list[tuple[str, str, str]]:
+        entries = []
+        for block in re.split(r"\n\s*\n", text.strip()):
+            lines = [line.strip() for line in block.splitlines() if line.strip()]
+            if len(lines) < 3:
+                return []
+            label = re.match(r"\[[^\]]+\]", lines[2])
+            entries.append((lines[0], lines[1], label.group(0) if label else ""))
+        return entries
+
+    expected = skeleton(source_srt)
+    return bool(expected) and expected == skeleton(new_srt)
+
+
+def subtitle_output_paths(
+    videos: list[Path], output_directory: Path | None = None
+) -> list[Path]:
+    outputs = [
+        (output_directory or video.parent) / f"{video.stem}.srt"
+        for video in videos
+    ]
+    if len(set(outputs)) != len(outputs):
+        raise ValueError(
+            "The selected media files would create duplicate subtitle filenames. "
+            "Choose a different output folder or remove duplicate filenames."
+        )
+    return outputs
+
+
+def config_directory() -> Path:
+    configured_directory = os.environ.get("REELSUB_CONFIG_DIR")
+    if configured_directory:
+        return Path(configured_directory).expanduser()
+    return Path.home() / ".config" / "ReelSubs"
+
+
+def load_saved_token(token_path: Path | None = None) -> str:
+    if token_path is not None:
+        try:
+            return token_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return ""
+
+    token_paths = [config_directory() / "huggingface_token"]
+    for environment_variable in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        token = os.environ.get(environment_variable, "").strip()
+        if token:
+            return token
+    hf_home = os.environ.get("HF_HOME")
+    token_paths.append(
+        Path(hf_home).expanduser() / "token"
+        if hf_home
+        else Path.home() / ".cache" / "huggingface" / "token"
+    )
+
+    for token_path in token_paths:
+        try:
+            token = token_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        if token:
+            return token
+    return ""
+
+
+def is_model_access_accepted(
+    acceptance_path: Path | None = None,
+) -> bool:
+    if acceptance_path is None:
+        acceptance_path = config_directory() / "model_access_accepted"
+    try:
+        return acceptance_path.read_text(encoding="utf-8").strip() == "accepted"
+    except FileNotFoundError:
+        return False
+
+
+def save_model_access_acceptance(
+    accepted: bool, acceptance_path: Path | None = None
+) -> None:
+    if acceptance_path is None:
+        acceptance_path = config_directory() / "model_access_accepted"
+    if accepted:
+        acceptance_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        acceptance_path.write_text("accepted\n", encoding="utf-8")
+        acceptance_path.chmod(0o600)
+    elif acceptance_path.exists():
+        acceptance_path.unlink()
+
+
+def reference_library_directory() -> Path:
+    return config_directory() / "reference-srt"
+
+
+def reference_library_entries(library: Path | None = None) -> list[Path]:
+    if library is None:
+        library = reference_library_directory()
+    if not library.is_dir():
+        return []
+    return sorted(
+        (
+            entry
+            for entry in library.iterdir()
+            if entry.is_dir()
+            and (entry / "source.srt").is_file()
+            and (entry / "english.srt").is_file()
+            and (entry / "audio.wav").is_file()
+        ),
+        key=lambda entry: entry.name.casefold(),
+    )
+
+
+def wav_duration(path: Path) -> float:
+    try:
+        with wave.open(str(path), "rb") as audio:
+            if not audio.getnframes() or audio.getframerate() <= 0:
+                raise ValueError("The WAV file is empty.")
+            return audio.getnframes() / audio.getframerate()
+    except (EOFError, wave.Error) as error:
+        raise ValueError("The selected WAV file is invalid or unsupported.") from error
+
+
+def srt_end_time(text: str) -> float:
+    end_times = [
+        re.match(
+            r"\d{2}:\d{2}:\d{2},\d{3}\s-->\s"
+            r"(\d{2}):(\d{2}):(\d{2}),(\d{3})",
+            block.splitlines()[1].strip(),
+        )
+        for block in re.split(r"\n\s*\n", text.strip())
+    ]
+    if not end_times or any(match is None for match in end_times):
+        raise ValueError("The subtitle timing could not be read.")
+    return max(
+        int(match.group(1)) * 3600
+        + int(match.group(2)) * 60
+        + int(match.group(3))
+        + int(match.group(4)) / 1000
+        for match in end_times
+        if match is not None
+    )
+
+
+def import_reference_entry(
+    source_srt: Path,
+    english_srt: Path,
+    audio_wav: Path,
+    label: str,
+    library: Path | None = None,
+) -> Path:
+    files = (
+        ("source SRT", source_srt, {".srt"}),
+        ("English SRT", english_srt, {".srt"}),
+        ("WAV audio", audio_wav, {".wav"}),
+    )
+    for description, path, allowed_suffixes in files:
+        if not path.is_file():
+            raise FileNotFoundError(f"The selected {description} file does not exist: {path}")
+        if path.suffix.lower() not in allowed_suffixes:
+            raise ValueError(f"The selected {description} file has an invalid extension.")
+
+    source_text = source_srt.read_text(encoding="utf-8-sig")
+    english_text = english_srt.read_text(encoding="utf-8-sig")
+    for description, text in (("source SRT", source_text), ("English SRT", english_text)):
+        valid, reason = validate_srt(text)
+        if not valid:
+            raise ValueError(f"The {description} is invalid: {reason}")
+    if not structure_matches(source_text, english_text):
+        raise ValueError(
+            "The source and English SRT files must have matching cue numbers, "
+            "timestamps, and speaker labels."
+        )
+
+    audio_length = wav_duration(audio_wav)
+    subtitle_length = srt_end_time(source_text)
+    if subtitle_length > audio_length + 0.25:
+        raise ValueError(
+            f"The subtitles end at {subtitle_length:.2f}s, but the WAV is only "
+            f"{audio_length:.2f}s. Select the WAV used for these subtitles."
+        )
+
+    safe_label = re.sub(r"[^A-Za-z0-9._ -]+", "-", label.strip()).strip(" .-")
+    if not safe_label:
+        raise ValueError("Enter a name for this reference.")
+    if len(safe_label) > 100:
+        raise ValueError("The reference name must be 100 characters or fewer.")
+
+    if library is None:
+        library = reference_library_directory()
+    library.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination = library / safe_label
+    if destination.exists():
+        raise FileExistsError(f"A reference named '{safe_label}' already exists.")
+
+    staging = Path(tempfile.mkdtemp(prefix=".import-", dir=library))
+    try:
+        shutil.copyfile(source_srt, staging / "source.srt")
+        shutil.copyfile(english_srt, staging / "english.srt")
+        shutil.copyfile(audio_wav, staging / "audio.wav")
+        staging.rename(destination)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    return destination
+
+
+def ensure_torchaudio_legacy_io() -> None:
+    import importlib
+    import torch
+
+    try:
+        torchaudio = importlib.import_module("torchaudio")
+    except ModuleNotFoundError as error:
+        raise RuntimeError(
+            "Torchaudio is required for audio processing. "
+            "Install the 'torchaudio' package and try again."
+        ) from error
+
+    if hasattr(torchaudio, "list_audio_backends"):
+        return
+
+    try:
+        import importlib
+
+        soundfile = importlib.import_module("soundfile")
+    except ModuleNotFoundError as error:
+        raise RuntimeError(
+            "SoundFile is required for legacy torchaudio audio support. "
+            "Install the 'soundfile' package and try again."
+        ) from error
+
+    from numpy import ascontiguousarray
+
+    def audio_info(file: Any, backend: str | None = None) -> SimpleNamespace:
+        info = soundfile.info(file)
+        subtype_bits = {
+            "PCM_S8": 8,
+            "PCM_16": 16,
+            "PCM_24": 24,
+            "PCM_32": 32,
+            "FLOAT": 32,
+            "DOUBLE": 64,
+            "ULAW": 8,
+            "ALAW": 8,
+        }
+        return SimpleNamespace(
+            sample_rate=info.samplerate,
+            num_frames=info.frames,
+            num_channels=info.channels,
+            bits_per_sample=subtype_bits.get(info.subtype, 0),
+            encoding=info.subtype,
+        )
+
+    def audio_load(
+        file: Any,
+        frame_offset: int = 0,
+        num_frames: int = -1,
+        normalize: bool = True,
+        channels_first: bool = True,
+        format: str | None = None,
+        buffer_size: int = 4096,
+        backend: str | None = None,
+    ) -> tuple[Any, int]:
+        waveform, sample_rate = soundfile.read(
+            file,
+            start=frame_offset,
+            frames=num_frames,
+            dtype="float32",
+            always_2d=True,
+        )
+        if channels_first:
+            waveform = waveform.T
+        return torch.from_numpy(ascontiguousarray(waveform)), sample_rate
+
+    setattr(torchaudio, "list_audio_backends", lambda: ["soundfile"])
+    setattr(torchaudio, "info", audio_info)
+    setattr(torchaudio, "load", audio_load)
+    setattr(torchaudio, "AudioMetaData", SimpleNamespace)
+
+
+def ensure_huggingface_hub_auth_compatibility() -> None:
+    import inspect
+    import huggingface_hub
+
+    if getattr(huggingface_hub, "_reelsubs_auth_compatibility_applied", False):
+        return
+
+    hf_hub_download = huggingface_hub.hf_hub_download
+    parameters = inspect.signature(hf_hub_download).parameters
+    legacy_auth_parameters = {"use_auth_token", "user_auth_token"}
+    if legacy_auth_parameters.issubset(parameters):
+        return
+    if "token" not in parameters:
+        raise RuntimeError(
+            "The installed huggingface_hub version does not support the token "
+            "argument required to load the pyannote model."
+        )
+
+    def compatible_hf_hub_download(*args: Any, **kwargs: Any) -> Any:
+        legacy_tokens = [
+            kwargs.pop(name)
+            for name in legacy_auth_parameters
+            if name in kwargs
+        ]
+        if len(legacy_tokens) > 1:
+            raise TypeError("Only one legacy Hugging Face auth argument can be used.")
+        if legacy_tokens:
+            if "token" in kwargs:
+                raise TypeError(
+                    "Specify either token or a legacy Hugging Face auth argument, "
+                    "not both."
+                )
+            kwargs["token"] = legacy_tokens[0]
+        return hf_hub_download(*args, **kwargs)
+
+    huggingface_hub.hf_hub_download = compatible_hf_hub_download
+    setattr(huggingface_hub, "_reelsubs_auth_compatibility_applied", True)
+
+
+def pyannote_model_access_error(error: AttributeError) -> str | None:
+    if "'NoneType' object has no attribute 'eval'" not in str(error):
+        return None
+    return (
+        "A required pyannote model could not be loaded. Accept the access "
+        "conditions for pyannote/segmentation-3.0 at "
+        "https://huggingface.co/pyannote/segmentation-3.0, then make sure the "
+        "Hugging Face token entered in ReelSubs belongs to that account and try "
+        "again. The speaker-diarization-3.1 model access must also be accepted."
+    )
+
+
+def ensure_pyannote_checkpoint_compatibility() -> None:
+    import importlib
+    import torch
+    from torch.torch_version import TorchVersion
+
+    task_module = importlib.import_module("pyannote.audio.core.task")
+    task_types = [
+        getattr(task_module, name)
+        for name in ("Problem", "Resolution", "Specifications")
+        if hasattr(task_module, name)
+    ]
+
+    torch.serialization.add_safe_globals([TorchVersion, *task_types])

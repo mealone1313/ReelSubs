@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
-import app
+import reelsubs_core
 
 
 WHISPERX_MODEL = "large-v3"
@@ -107,7 +107,7 @@ def write_model_versions(work: Path) -> None:
 
 
 def parse_srt(text: str) -> list[dict[str, Any]]:
-    valid, reason = app.validate_srt(text)
+    valid, reason = reelsubs_core.validate_srt(text)
     if not valid:
         raise ValueError(reason)
     segments = []
@@ -392,7 +392,7 @@ def edit_source(source: str, language: str, work: Path, *, polish: bool = False,
             raise ValueError(f"Missing speaker label in cue {index}.")
         output.append(f"{lines[0]}\n{lines[1]}\n{label.group(0)} {text.strip()}")
     result = "\n\n".join(output) + "\n"
-    if not app.structure_matches(source, result):
+    if not reelsubs_core.structure_matches(source, result):
         raise ValueError("Translation changed subtitle structure.")
     return result
 
@@ -470,7 +470,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
     with (work / "speaker_segments.json").open("x", encoding="utf-8") as f:
         json.dump([{"start": start, "end": end, "speaker": label}
                    for start, end, label in turns], f, indent=2)
-    source = app.build_srt(segments, turns)
+    source = reelsubs_core.build_srt(segments, turns)
     parse_srt(source)
     with (work / "source.srt").open("x", encoding="utf-8") as f:
         f.write(source)
@@ -489,7 +489,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
     with (work / "final.srt").open("x", encoding="utf-8") as f:
         f.write(polished)
     parse_srt(polished)
-    if not app.structure_matches(translated, polished):
+    if not reelsubs_core.structure_matches(translated, polished):
         raise ValueError("Qwen3 changed cue count, timestamps, or speaker labels; candidate rejected.")
     warnings += quality_checks(polished)
     with (work / "quality_report.json").open("x", encoding="utf-8") as f:
@@ -530,12 +530,12 @@ def process_batch(
             if not shutil.which(command):
                 raise RuntimeError(f"{command} is required for the standard pipeline.")
         whisperx_executable()
-        ready, reason = app.check_ollama()
+        ready, reason = reelsubs_core.check_ollama()
         if not ready:
             raise RuntimeError(f"Ollama/Qwen3 is required: {reason}")
-        app.ensure_torchaudio_legacy_io()
-        app.ensure_huggingface_hub_auth_compatibility()
-        app.ensure_pyannote_checkpoint_compatibility()
+        reelsubs_core.ensure_torchaudio_legacy_io()
+        reelsubs_core.ensure_huggingface_hub_auth_compatibility()
+        reelsubs_core.ensure_pyannote_checkpoint_compatibility()
         from pyannote.audio import Pipeline
 
         local_state = threading.local()

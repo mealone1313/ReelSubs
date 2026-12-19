@@ -20,6 +20,8 @@ preflight() {
         fail "Missing setup script: $USB_DIR/setup-usb.sh"
     [[ -f "$USB_DIR/reelsubs_qt.py" ]] ||
         fail "Missing application entry point: $USB_DIR/reelsubs_qt.py"
+    [[ -f "$USB_DIR/reelsubs_core.py" ]] ||
+        fail "Missing shared application module: $USB_DIR/reelsubs_core.py"
 }
 
 if [[ "${1:-}" == "--preflight" ]]; then
