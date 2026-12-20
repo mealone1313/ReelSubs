@@ -6,8 +6,8 @@ USB_DIR="${1:-$SCRIPT_DIR/ReelSub USB}"
 
 mkdir -p "$USB_DIR/icons" "$USB_DIR/data/cache" "$USB_DIR/data/config" \
     "$USB_DIR/data/input" "$USB_DIR/data/output" "$USB_DIR/data/tmp"
-cp "$SCRIPT_DIR/app.py" "$SCRIPT_DIR/reelsubs_core.py" \
-    "$SCRIPT_DIR/reelsubs_qt.py" "$SCRIPT_DIR/standard_pipeline.py" \
+cp "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
+    "$SCRIPT_DIR/standard_pipeline.py" \
     "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" \
     "$USB_DIR/"
 cp "$SCRIPT_DIR/icons/reelsubs.png" "$USB_DIR/icons/reelsubs.png"

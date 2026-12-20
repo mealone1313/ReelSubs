@@ -24,7 +24,7 @@ jobs:
           .venv/bin/python -m pip install "$(grep '^PySide6' requirements.txt)"
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Compile critical pipeline modules
-        run: python3 -m py_compile app.py standard_pipeline.py
+        run: python3 -m py_compile reelsubs_qt.py standard_pipeline.py
       - name: Run critical pipeline test suite
         run: xvfb-run -a python3 -m unittest -q test_standard_pipeline.py
       - name: Run UI queue smoke tests

@@ -8,7 +8,6 @@ OUTPUT_FILE="$OUTPUT_DIR/ReelSubs-linux.tar.gz"
 mkdir -p "$OUTPUT_DIR"
 tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     --transform='s,^,ReelSubs/,' \
-    app.py \
     reelsubs_core.py \
     reelsubs_qt.py \
     standard_pipeline.py \

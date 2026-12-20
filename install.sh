@@ -31,7 +31,6 @@ preflight() {
         fail "python3 is required before installation can continue."
 
     local required_files=(
-        app.py
         reelsubs_core.py
         reelsubs_qt.py
         standard_pipeline.py
@@ -64,8 +63,8 @@ sudo dnf install -y \
     make
 
 mkdir -p "$PROJECT_DIR"
-cp "$SCRIPT_DIR/app.py" "$SCRIPT_DIR/reelsubs_core.py" \
-    "$SCRIPT_DIR/reelsubs_qt.py" "$SCRIPT_DIR/standard_pipeline.py" \
+cp "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
+    "$SCRIPT_DIR/standard_pipeline.py" \
     "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" \
     "$PROJECT_DIR/"
 install -d -m 755 "$PROJECT_DIR/icons"

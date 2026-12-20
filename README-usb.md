@@ -29,8 +29,8 @@ electric blue and magenta accents without interrupting the current media queue.
 
 ## What stays on the USB
 
-- `reelsubs_qt.py`, `reelsubs_core.py`, `standard_pipeline.py`, the compatibility
-  launcher `app.py`, the icon, and Python dependency list
+- `reelsubs_qt.py`, `reelsubs_core.py`, `standard_pipeline.py`, the icon, and
+  Python dependency list
 - `RESPONSIBLE_AI.md` with human-oversight, privacy, rights, and acceptable-use guidance
 - The app environment in `venv-*` and the separate WhisperX environment in
   `whisperx-*`
