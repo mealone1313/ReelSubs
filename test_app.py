@@ -27,20 +27,37 @@ from reelsubs_core import (
     import_reference_entry,
     is_model_access_accepted,
     load_saved_token,
+    save_token,
     proofread_with_ollama,
     pyannote_model_access_error,
     reference_library_entries,
     save_model_access_acceptance,
+    save_setup_wizard_dismissed,
     speaker_for_segment,
+    setup_wizard_dismissed,
     subtitle_output_paths,
     structure_matches,
     translate_with_ollama,
     validate_srt,
 )
-from reelsubs_qt import DropQueue, MediaQueue, ReelSubsApp
+from reelsubs_qt import (
+    DropQueue,
+    MediaQueue,
+    ReelSubsApp,
+    application_icon_path,
+)
 
 
 class SubtitleHelpersTests(unittest.TestCase):
+    def test_application_icon_path_uses_appimage_asset(self):
+        with TemporaryDirectory() as directory:
+            icon_path = Path(directory) / "icons" / "reelsubs.png"
+            icon_path.parent.mkdir()
+            icon_path.write_bytes(b"image")
+
+            with patch.dict(os.environ, {"APPDIR": directory}):
+                self.assertEqual(application_icon_path(), icon_path)
+
     def test_application_sets_its_window_icon(self):
         qt_app = QApplication.instance() or QApplication([])
         with (
@@ -335,7 +352,7 @@ class SubtitleHelpersTests(unittest.TestCase):
         self.assertEqual(proofread, srt_text.strip())
         run.assert_called_once()
         args, kwargs = run.call_args
-        self.assertEqual(args[0], ["ollama", "run", "qwen3", "--think=false"])
+        self.assertEqual(args[0], ["ollama", "run", "qwen3:8b", "--think=false"])
         self.assertIn("Return ONLY the complete corrected SRT file.", kwargs["input"])
         self.assertIn("television audio, radio broadcasts", kwargs["input"])
         self.assertIn("advertising, song lyrics", kwargs["input"])
@@ -348,8 +365,9 @@ class SubtitleHelpersTests(unittest.TestCase):
 
     def test_check_ollama_reports_each_failure(self):
         cases = (
-            (Mock(stdout="NAME ID\nqwen3:latest abc\n"), True, "ready"),
-            (Mock(stdout="NAME ID\nllama3:latest abc\n"), False, "qwen3 model is not installed"),
+            (Mock(stdout="NAME ID\nqwen3:8b abc\n"), True, "ready"),
+            (Mock(stdout="NAME ID\nqwen3:latest abc\n"), False, "qwen3:8b"),
+            (Mock(stdout="NAME ID\nllama3:latest abc\n"), False, "qwen3:8b"),
             (FileNotFoundError(), False, "not found on PATH"),
             (subprocess.TimeoutExpired("ollama", 15), False, "did not respond"),
             (subprocess.CalledProcessError(1, "ollama", stderr="connection refused"), False,
@@ -372,7 +390,7 @@ class SubtitleHelpersTests(unittest.TestCase):
             translate_with_ollama(srt_text, "Spanish")
 
         args, kwargs = run.call_args
-        self.assertEqual(args[0], ["ollama", "run", "qwen3", "--think=false"])
+        self.assertEqual(args[0], ["ollama", "run", "qwen3:8b", "--think=false"])
         self.assertIn("Translate the text of this Spanish subtitle file", kwargs["input"])
         self.assertIn("Preserve the tense", kwargs["input"])
         self.assertIn("Preserve every (BACKGROUND) tag exactly", kwargs["input"])
@@ -532,6 +550,16 @@ class SubtitleHelpersTests(unittest.TestCase):
 
             self.assertEqual(load_saved_token(token_path), "")
 
+    def test_save_token_uses_owner_only_permissions(self):
+        with TemporaryDirectory() as directory:
+            token_path = Path(directory) / "config" / "huggingface_token"
+            save_token("  hf_example_token  ", token_path)
+
+            self.assertEqual(token_path.read_text(encoding="utf-8"), "hf_example_token\n")
+            self.assertEqual(token_path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaisesRegex(ValueError, "non-empty"):
+                save_token("  ", token_path)
+
     def test_model_access_acceptance_is_saved_and_cleared(self):
         with TemporaryDirectory() as directory:
             acceptance_path = Path(directory) / "config" / "model_access_accepted"
@@ -542,6 +570,17 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertEqual(acceptance_path.stat().st_mode & 0o777, 0o600)
             save_model_access_acceptance(False, acceptance_path)
             self.assertFalse(is_model_access_accepted(acceptance_path))
+
+    def test_setup_wizard_dismissal_is_saved_and_cleared(self):
+        with TemporaryDirectory() as directory:
+            status_path = Path(directory) / "config" / "setup_wizard_dismissed"
+
+            self.assertFalse(setup_wizard_dismissed(status_path))
+            save_setup_wizard_dismissed(True, status_path)
+            self.assertTrue(setup_wizard_dismissed(status_path))
+            self.assertEqual(status_path.stat().st_mode & 0o777, 0o600)
+            save_setup_wizard_dismissed(False, status_path)
+            self.assertFalse(setup_wizard_dismissed(status_path))
 
     def test_import_reference_entry_saves_only_matching_srt_and_wav(self):
         with TemporaryDirectory() as directory:

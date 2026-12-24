@@ -12,8 +12,8 @@ app for Windows or macOS.
 2. On a Fedora or other Linux computer, ensure Python 3 and FFmpeg are
    installed. The setup script reports missing system prerequisites.
 3. Connect to the internet, then run `./launch-usb.sh` from a terminal in this
-   folder. The first launch installs Python packages into this folder and
-   downloads model weights on first use.
+   folder. The first launch installs Python packages into this folder and opens
+   the setup wizard to check prerequisites and guide model downloads.
 4. Accept the required pyannote model conditions on Hugging Face, then enter a
    Hugging Face token in ReelSubs. The acceptance record and token are stored
    under `data/config` on this drive.
@@ -42,8 +42,9 @@ the verification dialog can open `source.srt` and `final.srt` in the system
 text editor. The files are reloaded and validated before ReelSubs
 asks whether the verified final SRT should be saved.
 
-FFmpeg, Python, graphics drivers, and Ollama/qwen3 are
-computer-level dependencies and are not bundled. The pipeline runs Demucs and
+FFmpeg, Python, graphics drivers, and Ollama/Qwen3 are
+computer-level dependencies and are not bundled. Install and start Ollama
+before downloading models in the setup wizard. The pipeline runs Demucs and
 WhisperX on CPU; speaker diarization uses its own device configuration.
 All media use the same pipeline, which runs WhisperX large-v3 after strong noise
 reduction and Demucs; source-language word alignment does not align English

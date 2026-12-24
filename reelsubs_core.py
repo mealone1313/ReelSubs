@@ -20,6 +20,7 @@ MEDIA_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v",
     ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
 }
+OLLAMA_MODEL = "qwen3:8b"
 
 LIGHT_COLORS = {
     "background": "#0D0F12",
@@ -141,7 +142,7 @@ def language_name(code: str) -> str:
 
 def run_ollama(prompt: str) -> str:
     result = subprocess.run(
-        ["ollama", "run", "qwen3", "--think=false"],
+        ["ollama", "run", OLLAMA_MODEL, "--think=false"],
         input=prompt,
         capture_output=True,
         text=True,
@@ -152,7 +153,7 @@ def run_ollama(prompt: str) -> str:
 
 
 def check_ollama() -> tuple[bool, str]:
-    """Report whether the Ollama command, its server and the qwen3 model are usable."""
+    """Report whether Ollama and ReelSubs' pinned Qwen model are usable."""
     try:
         result = subprocess.run(
             ["ollama", "list"],
@@ -168,9 +169,12 @@ def check_ollama() -> tuple[bool, str]:
     except subprocess.CalledProcessError as error:
         details = (error.stderr or "").strip() or str(error)
         return False, f"the Ollama server is not running ({details})"
-    if not re.search(r"^qwen3(:|\s)", result.stdout, re.MULTILINE):
-        return False, "the qwen3 model is not installed (run: ollama pull qwen3)"
-    return True, "Ollama and qwen3 are ready"
+    if not re.search(r"^qwen3:8b(?:\s|$)", result.stdout, re.MULTILINE):
+        return False, (
+            f"the {OLLAMA_MODEL} model is not installed "
+            f"(run: ollama pull {OLLAMA_MODEL})"
+        )
+    return True, f"Ollama and {OLLAMA_MODEL} are ready"
 
 
 def proofread_with_ollama(srt_text: str, language: str = "English") -> str:
@@ -306,6 +310,16 @@ def load_saved_token(token_path: Path | None = None) -> str:
     return ""
 
 
+def save_token(token: str, token_path: Path | None = None) -> None:
+    if token_path is None:
+        token_path = config_directory() / "huggingface_token"
+    if not token.strip():
+        raise ValueError("A non-empty Hugging Face token is required.")
+    token_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token_path.write_text(token.strip() + "\n", encoding="utf-8")
+    token_path.chmod(0o600)
+
+
 def is_model_access_accepted(
     acceptance_path: Path | None = None,
 ) -> bool:
@@ -328,6 +342,30 @@ def save_model_access_acceptance(
         acceptance_path.chmod(0o600)
     elif acceptance_path.exists():
         acceptance_path.unlink()
+
+
+def setup_wizard_dismissed(
+    status_path: Path | None = None,
+) -> bool:
+    if status_path is None:
+        status_path = config_directory() / "setup_wizard_dismissed"
+    try:
+        return status_path.read_text(encoding="utf-8").strip() == "dismissed"
+    except FileNotFoundError:
+        return False
+
+
+def save_setup_wizard_dismissed(
+    dismissed: bool, status_path: Path | None = None
+) -> None:
+    if status_path is None:
+        status_path = config_directory() / "setup_wizard_dismissed"
+    if dismissed:
+        status_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        status_path.write_text("dismissed\n", encoding="utf-8")
+        status_path.chmod(0o600)
+    elif status_path.exists():
+        status_path.unlink()
 
 
 def reference_library_directory() -> Path:

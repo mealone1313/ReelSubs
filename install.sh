@@ -33,6 +33,7 @@ preflight() {
     local required_files=(
         reelsubs_core.py
         reelsubs_qt.py
+        setup_wizard.py
         standard_pipeline.py
         requirements.txt
         requirements-whisperx.txt
@@ -64,7 +65,7 @@ sudo dnf install -y \
 
 mkdir -p "$PROJECT_DIR"
 cp "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
-    "$SCRIPT_DIR/standard_pipeline.py" \
+    "$SCRIPT_DIR/setup_wizard.py" "$SCRIPT_DIR/standard_pipeline.py" \
     "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" \
     "$PROJECT_DIR/"
 install -d -m 755 "$PROJECT_DIR/icons"
@@ -88,6 +89,7 @@ cat > "$PROJECT_DIR/launch.sh" <<EOF
 set -euo pipefail
 cd "$PROJECT_DIR"
 export REELSUB_WHISPERX="$PROJECT_DIR/whisperx-venv/bin/whisperx"
+export REELSUB_SETUP_WIZARD=1
 export TORCH_HOME="\${TORCH_HOME:-$HOME/.cache/torch}"
 STARTED_OLLAMA=""
 if command -v ollama >/dev/null 2>&1 && ! pgrep -x ollama >/dev/null 2>&1; then

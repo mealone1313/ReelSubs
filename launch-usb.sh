@@ -22,6 +22,8 @@ preflight() {
         fail "Missing application entry point: $USB_DIR/reelsubs_qt.py"
     [[ -f "$USB_DIR/reelsubs_core.py" ]] ||
         fail "Missing shared application module: $USB_DIR/reelsubs_core.py"
+    [[ -f "$USB_DIR/setup_wizard.py" ]] ||
+        fail "Missing setup wizard: $USB_DIR/setup_wizard.py"
 }
 
 if [[ "${1:-}" == "--preflight" ]]; then
@@ -39,6 +41,7 @@ fi
 
 export REELSUB_CONFIG_DIR="$USB_DIR/data/config"
 export REELSUB_WHISPERX="$WHISPERX_BIN"
+export REELSUB_SETUP_WIZARD=1
 export XDG_CACHE_HOME="$USB_DIR/data/cache"
 export HF_HOME="$USB_DIR/data/cache/huggingface"
 export TORCH_HOME="$USB_DIR/data/cache/torch"

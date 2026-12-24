@@ -23,8 +23,8 @@ import reelsubs_core
 
 WHISPERX_MODEL = "large-v3"
 DEMUC_MODEL = "htdemucs"
-QWEN_TRANSLATE_MODEL = "qwen3:8b"
-QWEN_POLISH_MODEL = "qwen3:8b"
+QWEN_TRANSLATE_MODEL = reelsubs_core.OLLAMA_MODEL
+QWEN_POLISH_MODEL = reelsubs_core.OLLAMA_MODEL
 PYANNOTE_MODEL = "pyannote/speaker-diarization-3.1"
 
 PROCESSING_PROFILES: dict[str, dict[str, Any]] = {

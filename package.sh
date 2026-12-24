@@ -10,6 +10,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     --transform='s,^,ReelSubs/,' \
     reelsubs_core.py \
     reelsubs_qt.py \
+    setup_wizard.py \
     standard_pipeline.py \
     icons/reelsubs.png \
     install.sh \
@@ -22,6 +23,11 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     requirements-whisperx.txt \
     README.md \
     RESPONSIBLE_AI.md \
+    pyproject.toml \
+    packaging/AppRun \
+    packaging/reelsubs-whisperx \
+    packaging/pre_package.sh \
+    packaging/THIRD_PARTY_NOTICES.md \
     .github/SECURITY.md \
     noise_reduce.py \
     NOISE_REDUCTION.md \

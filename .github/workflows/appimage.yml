@@ -1,0 +1,55 @@
+name: AppImage
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libfuse2 libgl1 libxkbcommon0 libxcb-cursor0 xz-utils
+      - name: Install AppImage builder
+        run: python -m pip install "appimage==3.0.0"
+      - name: Check AppImage configuration
+        run: python -m appimage.ctl check
+      - name: Build AppImage
+        run: python -m appimage.ctl build
+      - name: Smoke-test AppImage entry points
+        run: |
+          appimage="$(find dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
+          test -n "$appimage"
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract-and-run --python-list-entry-points
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReelSubs-AppImage
+          path: dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+      - name: Attach AppImage to release
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          appimage="$(find dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
+          size="$(stat -c '%s' "$appimage")"
+          if (( size > 2000000000 )); then
+            echo "::warning::AppImage exceeds GitHub's 2 GB per-asset release limit; use the workflow artifact."
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" "$appimage" --clobber

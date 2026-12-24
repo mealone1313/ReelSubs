@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reelsubs-appimage"
+version = "1.0.0"
+description = "Speaker-labeled subtitle creation desktop application"
+requires-python = ">=3.11"
+dependencies = [
+    "appimage==3.0.0",
+    "av<19",
+    "demucs==4.1.0",
+    "faster-whisper",
+    "huggingface_hub",
+    "pyannote.audio>=3.4,<4",
+    "PySide6>=6.8,<7",
+    "torch",
+    "torchaudio",
+]
+
+[project.scripts]
+reelsubs = "reelsubs_qt:main"
+
+[tool.setuptools]
+py-modules = ["reelsubs_core", "reelsubs_qt", "setup_wizard", "standard_pipeline"]
+
+[tool.appimage]
+app = "ReelSubs"
+entry_point = "reelsubs"
+python = "3.12"
+icon = "icons/reelsubs.png"
+apprun = "packaging/AppRun"
+build_dir = "build/appimage"
+
+[tool.appimage.extra_files]
+"icons/reelsubs.png" = "icons/reelsubs.png"
+
+[tool.appimage.hooks]
+pre_package = "packaging/pre_package.sh"

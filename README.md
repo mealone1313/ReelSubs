@@ -43,6 +43,28 @@ pyannote diarization and Qwen3 translation and cleanup.
 
 ## Download and install
 
+### Linux AppImage
+
+The x86-64 AppImage bundles ReelSubs, its Python dependencies, FFmpeg, and the
+separate WhisperX runtime. Download the `.AppImage` from a GitHub release, make
+it executable, and launch it:
+
+```bash
+chmod +x ReelSubs-x86_64.AppImage
+./ReelSubs-x86_64.AppImage
+```
+
+On first launch, the setup wizard checks the computer and guides you through
+the gated Hugging Face model access and model downloads. These downloads need
+internet access and several gigabytes of cache space. Ollama is not bundled:
+install and start Ollama separately before downloading the required Qwen3
+model. Hugging Face tokens are only saved locally if you opt in; the wizard
+can also use a token already configured for ReelSubs or Hugging Face.
+
+The AppImage build runs from the **AppImage** GitHub Actions workflow. The
+workflow attaches it to a release when GitHub's per-file size limit allows;
+otherwise it remains available as a workflow artifact for 14 days.
+
 For a USB-oriented setup on compatible Linux computers, see
 [README-usb.md](README-usb.md). Run `./make-usb-bundle.sh`
 to create or refresh that folder from the current source.

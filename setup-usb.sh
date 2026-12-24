@@ -20,6 +20,8 @@ preflight() {
         fail "Missing requirements file: $USB_DIR/requirements.txt"
     [[ -f "$USB_DIR/requirements-whisperx.txt" ]] ||
         fail "Missing requirements file: $USB_DIR/requirements-whisperx.txt"
+    [[ -f "$USB_DIR/setup_wizard.py" ]] ||
+        fail "Missing setup wizard: $USB_DIR/setup_wizard.py"
 }
 
 if [[ "${1:-}" == "--preflight" ]]; then

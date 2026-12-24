@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import reelsubs_core
+from setup_wizard import SetupWizardDialog
 from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QDesktopServices,
@@ -175,7 +177,7 @@ class ReelSubsApp(QMainWindow):
         self.model_access_value = reelsubs_core.is_model_access_accepted()
         self.drag_and_drop_enabled = True
         self.setWindowTitle("ReelSubs")
-        self.setWindowIcon(QIcon(str(Path(__file__).parent / "icons" / "reelsubs.png")))
+        self.setWindowIcon(QIcon(str(application_icon_path())))
         self.icon = self.windowIcon()
         self.setMinimumSize(1000, 700)
         self.resize(1210, 728)
@@ -189,6 +191,11 @@ class ReelSubsApp(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drain_events)
         self.timer.start(100)
+        if (
+            os.environ.get("REELSUB_SETUP_WIZARD") == "1"
+            and not reelsubs_core.setup_wizard_dismissed()
+        ):
+            QTimer.singleShot(0, self._show_setup_wizard)
 
     def _enable_external_file_drops(self) -> None:
         targets = [self, *self.findChildren(QWidget)]
@@ -372,6 +379,20 @@ class ReelSubsApp(QMainWindow):
 
     def _configure_theme(self) -> None:
         self.setStyleSheet(self._stylesheet())
+
+    def _show_setup_wizard(self) -> None:
+        dialog = SetupWizardDialog(
+            self.token.text(),
+            reelsubs_core.is_model_access_accepted(),
+            self,
+        )
+        dialog.exec()
+        self.token.setText(dialog.token_value)
+        self.model_access_accepted.blockSignals(True)
+        self.model_access_accepted.setChecked(
+            reelsubs_core.is_model_access_accepted()
+        )
+        self.model_access_accepted.blockSignals(False)
 
     @staticmethod
     def _label(
@@ -575,9 +596,12 @@ class ReelSubsApp(QMainWindow):
         self.start_button.clicked.connect(lambda _checked=False: self._start())
         self.folder_button = QPushButton("Process MP4 folder…")
         self.folder_button.clicked.connect(self._choose_folder)
+        self.setup_button = QPushButton("Setup / model downloads…")
+        self.setup_button.clicked.connect(self._show_setup_wizard)
         footer.addWidget(self.progress, 1)
         footer.addWidget(self.start_button)
         footer.addWidget(self.folder_button)
+        footer.addWidget(self.setup_button)
         self.dark_mode_toggle = QCheckBox("Electric mode")
         footer.addWidget(self.dark_mode_toggle)
         self.dark_mode_toggle.toggled.connect(self._toggle_dark_mode)
@@ -1038,6 +1062,15 @@ def main() -> None:
     window.show()
     return_code = qt_app.exec()
     raise SystemExit(return_code)
+
+
+def application_icon_path() -> Path:
+    appdir = os.environ.get("APPDIR")
+    if appdir:
+        bundled_icon = Path(appdir) / "icons" / "reelsubs.png"
+        if bundled_icon.is_file():
+            return bundled_icon
+    return Path(__file__).parent / "icons" / "reelsubs.png"
 
 
 if __name__ == "__main__":
