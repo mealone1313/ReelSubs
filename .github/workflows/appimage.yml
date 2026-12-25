@@ -1,6 +1,8 @@
 name: AppImage
 
 on:
+  push:
+    branches: [reelsubs-appimage-setup]
   workflow_dispatch:
   release:
     types: [published]
