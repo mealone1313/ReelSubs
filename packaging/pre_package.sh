@@ -7,6 +7,8 @@ PROJECT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 TEMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TEMP_DIR"' EXIT
 
+rm -rf -- "$APPDIR/python/lib/python3.12/site-packages/PySide6/scripts"
+
 FFMPEG_ARCHIVE="ffmpeg-n8.1.4-45-gf8dfad3613-linux64-lgpl-8.1.tar.xz"
 FFMPEG_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-24-14-01/$FFMPEG_ARCHIVE"
 FFMPEG_SHA256="6a8935c5cd57578ea89c78b0ba8a51ce381ccc25a91c86555c27fe042a9490c5"
