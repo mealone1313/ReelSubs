@@ -17,6 +17,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     make-usb-bundle.sh \
     setup-usb.sh \
     launch-usb.sh \
+    download-appimage-to-usb.sh \
     README-usb.md \
     package.sh \
     requirements.txt \

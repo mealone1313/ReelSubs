@@ -54,6 +54,17 @@ chmod +x ReelSubs-x86_64.AppImage
 ./ReelSubs-x86_64.AppImage
 ```
 
+To download the latest released AppImage directly onto a USB drive:
+
+```bash
+./download-appimage-to-usb.sh "/run/media/$USER/YOUR_USB_NAME"
+```
+
+The script downloads to a temporary `.part` file, verifies the release's
+published SHA-256 when available, and only then places the executable
+AppImage on the drive. It requires `curl`, `python3`, an internet connection,
+and a writable USB mount that permits executable files.
+
 On first launch, the setup wizard checks the computer and guides you through
 the gated Hugging Face model access and model downloads. These downloads need
 internet access and several gigabytes of cache space. Ollama is not bundled:
