@@ -57,7 +57,7 @@ chmod +x ReelSubs-x86_64.AppImage
 To download the latest released AppImage directly onto a USB drive:
 
 ```bash
-./download-appimage-to-usb.sh "/run/media/$USER/YOUR_USB_NAME"
+./download-appimage-to-usb.sh
 ```
 
 The script downloads to a temporary `.part` file, verifies the release's

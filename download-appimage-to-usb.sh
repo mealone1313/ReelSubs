@@ -3,20 +3,21 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: download-appimage-to-usb.sh USB_DIRECTORY [APPIMAGE_URL]
+Usage: download-appimage-to-usb.sh [APPIMAGE_URL] [USB_DIRECTORY]
 
 Download the latest ReelSubs x86-64 AppImage release to a writable USB
-directory. If APPIMAGE_URL is supplied, download that exact file instead.
+directory. The default USB directory is /run/media/j-dawg/onn_usb. If
+APPIMAGE_URL is supplied, download that exact file instead.
 EOF
 }
 
-if [[ $# -lt 1 || $# -gt 2 ]]; then
+if [[ $# -gt 2 ]]; then
     usage >&2
     exit 2
 fi
 
-USB_DIR="$1"
-APPIMAGE_URL="${2:-${REELSUB_APPIMAGE_URL:-}}"
+APPIMAGE_URL="${1:-${REELSUB_APPIMAGE_URL:-}}"
+USB_DIR="${2:-/run/media/j-dawg/onn_usb}"
 API_URL="https://api.github.com/repos/mealone1313/ReelSubs/releases/latest"
 
 command -v curl >/dev/null 2>&1 || {
