@@ -37,7 +37,7 @@ jobs:
         run: |
           bash -n install.sh setup-usb.sh launch-usb.sh package.sh \
             download-appimage-to-usb.sh packaging/AppRun \
-            packaging/pre_package.sh packaging/reelsubs-whisperx
+            packaging/pre_package.sh
           REELSUB_INSTALL_SKIP_DISTRO_CHECK=1 ./install.sh --preflight
           ./setup-usb.sh --preflight
           ./launch-usb.sh --preflight

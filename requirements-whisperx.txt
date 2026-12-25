@@ -1,1 +1,1 @@
-whisperx==3.8.6
+whisperx==3.4.2

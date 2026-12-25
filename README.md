@@ -35,7 +35,7 @@ pyannote diarization and Qwen3 translation and cleanup.
 - A Hugging Face account and access to both
   [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
   and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0).
-- The processing pipeline requires FFmpeg/ffprobe, Demucs, WhisperX 3.8.6,
+- The processing pipeline requires FFmpeg/ffprobe, Demucs, WhisperX 3.4.2,
   the Ollama command on PATH, and a running Ollama service with Qwen3. The installer uses a separate
   WhisperX environment; its executable can also be supplied through the
   `REELSUB_WHISPERX` environment variable. Model downloads require substantial space.
@@ -45,8 +45,8 @@ pyannote diarization and Qwen3 translation and cleanup.
 
 ### Linux AppImage
 
-The x86-64 AppImage bundles ReelSubs, its Python dependencies, FFmpeg, and the
-separate WhisperX runtime. Download the `.AppImage` from a GitHub release, make
+The x86-64 AppImage bundles ReelSubs, its Python dependencies, FFmpeg, and
+WhisperX. Download the `.AppImage` from a GitHub release, make
 it executable, and launch it:
 
 ```bash
