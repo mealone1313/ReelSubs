@@ -27,6 +27,9 @@ jobs:
       - name: Check AppImage configuration
         run: python -m appimage.ctl check
       - name: Build AppImage
+        env:
+          PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
+          PIP_CACHE_DIR: ${{ runner.temp }}/reelsubs-pip-cache
         run: python -m appimage.ctl
       - name: Smoke-test AppImage entry points
         run: |

@@ -14,6 +14,7 @@ mkdir -p "$WHISPERX_PACKAGES"
     --disable-pip-version-check \
     --ignore-installed \
     --target "$WHISPERX_PACKAGES" \
+    --constraint "$PROJECT_DIR/packaging/cpu-constraints.txt" \
     -r "$PROJECT_DIR/requirements-whisperx.txt"
 
 FFMPEG_ARCHIVE="ffmpeg-n8.1.4-45-gf8dfad3613-linux64-lgpl-8.1.tar.xz"

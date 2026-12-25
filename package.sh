@@ -26,6 +26,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     RESPONSIBLE_AI.md \
     pyproject.toml \
     packaging/AppRun \
+    packaging/cpu-constraints.txt \
     packaging/reelsubs-whisperx \
     packaging/pre_package.sh \
     packaging/THIRD_PARTY_NOTICES.md \

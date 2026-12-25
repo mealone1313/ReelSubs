@@ -15,8 +15,8 @@ dependencies = [
     "huggingface_hub",
     "pyannote.audio>=3.4,<4",
     "PySide6>=6.8,<7",
-    "torch",
-    "torchaudio",
+    "torch==2.6.0+cpu",
+    "torchaudio==2.6.0+cpu",
 ]
 
 [project.scripts]
