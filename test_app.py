@@ -6,7 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import io
 import wave
+from contextlib import redirect_stdout
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
@@ -17,6 +19,7 @@ from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
 from reelsubs_core import (
+    __version__,
     DARK_COLORS,
     LIGHT_COLORS,
     build_srt,
@@ -47,10 +50,34 @@ from reelsubs_qt import (
     MediaQueue,
     ReelSubsApp,
     application_icon_path,
+    main,
 )
 
 
 class SubtitleHelpersTests(unittest.TestCase):
+    def test_version_command_uses_package_version(self):
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["reelsubs", "--version"]), redirect_stdout(output):
+            main()
+
+        self.assertEqual(output.getvalue().strip(), __version__)
+
+    def test_frozen_windows_version_uses_attached_console(self):
+        with (
+            patch.object(sys, "argv", ["ReelSubs.exe", "--version"]),
+            patch("reelsubs_qt.sys.platform", "win32"),
+            patch("reelsubs_qt.sys.frozen", True, create=True),
+            patch(
+                "reelsubs_qt._write_version_to_windows_console",
+                return_value=True,
+            ) as write_console,
+            patch("reelsubs_qt.QMessageBox.information") as information,
+        ):
+            main()
+
+        write_console.assert_called_once_with(__version__)
+        information.assert_not_called()
+
     def test_frozen_desktop_build_opens_first_run_wizard(self):
         qt_app = QApplication.instance() or QApplication([])
         with (
@@ -87,7 +114,10 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.addCleanup(application.close)
 
         self.assertFalse(application.icon.isNull())
-        self.assertEqual(application.windowTitle(), "ReelSubs")
+        self.assertEqual(
+            application.windowTitle(),
+            f"ReelSubs {__version__}",
+        )
         self.assertIsNotNone(qt_app)
 
     def test_format_srt_time_rounds_milliseconds(self):
