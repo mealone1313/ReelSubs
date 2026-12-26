@@ -1,0 +1,86 @@
+name: Desktop builds
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            torch_index: https://download.pytorch.org/whl/cpu
+          - os: macos-15-intel
+            platform: macos-x86_64
+            torch_index: ""
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        shell: bash
+        env:
+          TORCH_INDEX: ${{ matrix.torch_index }}
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          if [[ -n "$TORCH_INDEX" ]]; then
+            python -m pip install --index-url "$TORCH_INDEX" torch==2.6.0 torchaudio==2.6.0
+          else
+            python -m pip install torch==2.6.0 torchaudio==2.6.0
+          fi
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-whisperx.txt
+          python -m pip install "pyinstaller>=6,<7"
+          python -m pip check
+      - name: Compile application modules
+        run: python -m py_compile ollama_runtime.py reelsubs_core.py reelsubs_qt.py setup_wizard.py standard_pipeline.py
+      - name: Build desktop application
+        run: python -m PyInstaller --clean --noconfirm packaging/reelsubs.spec
+      - name: Package application directory
+        shell: bash
+        run: |
+          mkdir -p release
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            7z a "release/ReelSubs-${{ matrix.platform }}.zip" ./dist/ReelSubs/*
+          else
+            ditto -c -k --sequesterRsrc --keepParent dist/ReelSubs "release/ReelSubs-${{ matrix.platform }}.zip"
+          fi
+      - name: Smoke-test packaged entry point
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            test -f dist/ReelSubs/ReelSubs.exe
+          else
+            test -x dist/ReelSubs/ReelSubs
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReelSubs-${{ matrix.platform }}
+          path: release/*.zip
+          if-no-files-found: error
+          retention-days: 14
+      - name: Attach desktop archive to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          archive="$(find release -type f -name '*.zip' -print -quit)"
+          size="$(python -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$archive")"
+          if (( size > 2000000000 )); then
+            echo "::warning::Desktop archive exceeds GitHub's 2 GB asset limit; use the workflow artifact."
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" "$archive" --clobber

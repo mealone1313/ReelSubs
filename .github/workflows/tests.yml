@@ -21,7 +21,10 @@ jobs:
       - name: Install test dependencies
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install "$(grep '^PySide6' requirements.txt)"
+          .venv/bin/python -m pip install \
+            "$(grep '^PySide6' requirements.txt)" \
+            "$(grep '^imageio-ffmpeg' requirements.txt)" \
+            "$(grep '^zstandard' requirements.txt)"
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Compile critical pipeline modules
         run: python3 -m py_compile ollama_runtime.py reelsubs_qt.py setup_wizard.py standard_pipeline.py

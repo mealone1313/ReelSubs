@@ -13,6 +13,15 @@ import standard_pipeline as pipeline
 
 
 class StandardPipelineTests(unittest.TestCase):
+    def test_ffmpeg_falls_back_to_packaged_binary(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(pipeline.shutil, "which", return_value=None),
+            patch("imageio_ffmpeg.get_ffmpeg_exe", return_value="/app/ffmpeg"),
+            patch.object(Path, "is_file", return_value=True),
+        ):
+            self.assertEqual(pipeline.ffmpeg_executable(), "/app/ffmpeg")
+
     def test_pipeline_removes_scratch_workspace_after_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -27,6 +36,7 @@ class StandardPipelineTests(unittest.TestCase):
                 raise RuntimeError("stop after checking workspace setup")
 
             with (
+                patch.object(pipeline, "ffmpeg_executable", return_value="/ffmpeg"),
                 patch.object(pipeline, "run_command", side_effect=fail_at_extraction),
                 self.assertRaisesRegex(RuntimeError, "stop after checking"),
             ):
@@ -71,6 +81,8 @@ class StandardPipelineTests(unittest.TestCase):
                         (stems / f"{stem}.wav").write_bytes(b"test")
 
             with (
+                patch.object(pipeline, "ffmpeg_executable", return_value="/ffmpeg"),
+                patch.object(pipeline, "audio_duration", return_value=5.0),
                 patch.object(pipeline, "run_command", side_effect=fake_command),
                 patch.object(pipeline.subprocess, "run",
                              return_value=SimpleNamespace(stdout="5.0\n")),
@@ -95,6 +107,17 @@ class StandardPipelineTests(unittest.TestCase):
         self.assertIn("torch.backends.nnpack.set_flags(False)", command[2])
         self.assertEqual(command[command.index("-o") + 1], "/output")
         self.assertEqual(command[-1], "/audio/clean.wav")
+
+    def test_frozen_demucs_command_uses_internal_worker(self):
+        with patch.object(pipeline.sys, "frozen", True, create=True):
+            command = pipeline.demucs_command(
+                Path("/audio/clean.wav"), Path("/output")
+            )
+
+        self.assertEqual(
+            command[:3],
+            [pipeline.sys.executable, "--reelsubs-worker", "demucs"],
+        )
 
     def test_non_english_pipeline_translates_then_polishes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -125,6 +148,8 @@ class StandardPipelineTests(unittest.TestCase):
                 return io.BytesIO(json.dumps(response).encode())
 
             with (
+                patch.object(pipeline, "ffmpeg_executable", return_value="/ffmpeg"),
+                patch.object(pipeline, "audio_duration", return_value=5.0),
                 patch.object(pipeline, "run_command", side_effect=fake_command),
                 patch.object(pipeline.subprocess, "run", return_value=SimpleNamespace(stdout="5.0")),
                 patch.object(pipeline, "transcribe", return_value=(
@@ -506,6 +531,56 @@ class StandardPipelineTests(unittest.TestCase):
                 any("WhisperX hardware tuning" in message for message in log_messages)
             )
 
+    def test_frozen_transcribe_invokes_internal_whisperx_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            vocals.touch()
+            seen_command = []
+
+            def fake_run(command, stage, logfile):
+                seen_command.extend(command)
+                logfile.write_text(
+                    "Detected language: en (0.95) in first 30s of audio\n"
+                )
+                (work / "whisperx/vocals.json").write_text(
+                    json.dumps(
+                        {
+                            "segments": [
+                                {
+                                    "start": 1,
+                                    "end": 2,
+                                    "text": "Speech",
+                                    "words": [
+                                        {"word": "Speech", "start": 1, "end": 2}
+                                    ],
+                                }
+                            ]
+                        }
+                    )
+                )
+
+            with (
+                patch.object(pipeline.sys, "frozen", True, create=True),
+                patch.object(pipeline, "run_command", side_effect=fake_run),
+            ):
+                pipeline.transcribe(
+                    vocals,
+                    work,
+                    lambda _: None,
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                )
+
+        self.assertEqual(
+            seen_command[:3],
+            [
+                pipeline.sys.executable,
+                "--reelsubs-worker",
+                "whisperx",
+            ],
+        )
+        self.assertNotIn("--log-level", seen_command)
+
     def test_fast_profile_skips_polish_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -526,6 +601,8 @@ class StandardPipelineTests(unittest.TestCase):
 
             translated = "1\n00:00:01,000 --> 00:00:03,000\n[Speaker 1] Hello.\n"
             with (
+                patch.object(pipeline, "ffmpeg_executable", return_value="/ffmpeg"),
+                patch.object(pipeline, "audio_duration", return_value=5.0),
                 patch.object(pipeline, "run_command", side_effect=fake_command),
                 patch.object(pipeline.subprocess, "run", return_value=SimpleNamespace(stdout="5.0")),
                 patch.object(pipeline, "transcribe", return_value=(
@@ -546,6 +623,196 @@ class StandardPipelineTests(unittest.TestCase):
             )
             self.assertFalse(Path(translate.call_args.args[2]).exists())
             self.assertEqual(output.read_text(encoding="utf-8"), translated)
+
+    def test_source_mode_skips_diarization_translation_and_polish(self):
+        source_segments = [
+            {"start": 1.0, "end": 3.0, "text": "Bonjour."}
+        ]
+        expected = "1\n00:00:01,000 --> 00:00:03,000\nBonjour.\n"
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            vocals.touch()
+            output = work / "video.srt"
+            (work / "audio.wav").touch()
+
+            with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
+                patch.object(
+                    pipeline,
+                    "transcribe",
+                    return_value=(source_segments, "fr", []),
+                ),
+                patch.object(
+                    pipeline.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(stdout="5.0"),
+                ),
+                patch.object(pipeline, "translate_source") as translate,
+                patch.object(pipeline, "polish_source") as polish,
+            ):
+                pipeline.finish(
+                    vocals,
+                    work,
+                    output,
+                    None,
+                    lambda _: None,
+                    "balanced",
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                    mode="source",
+                )
+
+            translate.assert_not_called()
+            polish.assert_not_called()
+            self.assertEqual(output.read_text(encoding="utf-8"), expected)
+            report = json.loads(
+                (work / "quality_report.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["processing_mode"], "source")
+            self.assertFalse(report["speaker_labels"])
+            self.assertFalse(report["translated_to_english"])
+
+    def test_english_mode_translates_without_diarization(self):
+        source_segments = [
+            {"start": 1.0, "end": 3.0, "text": "Bonjour."}
+        ]
+        source = "1\n00:00:01,000 --> 00:00:03,000\nBonjour.\n"
+        translated = "1\n00:00:01,000 --> 00:00:03,000\nHello.\n"
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            vocals.touch()
+            output = work / "video.srt"
+            (work / "audio.wav").touch()
+
+            with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
+                patch.object(
+                    pipeline,
+                    "transcribe",
+                    return_value=(source_segments, "fr", []),
+                ),
+                patch.object(
+                    pipeline.subprocess,
+                    "run",
+                    return_value=SimpleNamespace(stdout="5.0"),
+                ),
+                patch.object(
+                    pipeline, "translate_source", return_value=translated
+                ) as translate,
+                patch.object(
+                    pipeline, "polish_source", return_value=translated
+                ) as polish,
+            ):
+                pipeline.finish(
+                    vocals,
+                    work,
+                    output,
+                    None,
+                    lambda _: None,
+                    "balanced",
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                    mode="english",
+                )
+
+            translate.assert_called_once_with(
+                source, "fr", ANY, temperature=0.0, speaker_labels=False
+            )
+            polish.assert_called_once_with(
+                translated, ANY, temperature=0.0, speaker_labels=False
+            )
+            self.assertEqual(output.read_text(encoding="utf-8"), translated)
+
+    def test_english_mode_translates_bracketed_unlabeled_text(self):
+        source = "1\n00:00:01,000 --> 00:00:03,000\n[Général] Bonjour.\n"
+
+        class FakeResponse:
+            def __enter__(self):
+                import io
+
+                return io.BytesIO(
+                    json.dumps(
+                        {
+                            "response": json.dumps(
+                                {
+                                    "translations": [
+                                        {
+                                            "id": 1,
+                                            "text": "[General] Hello.",
+                                        }
+                                    ]
+                                }
+                            )
+                        }
+                    ).encode()
+                )
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                pipeline.urllib.request,
+                "urlopen",
+                return_value=FakeResponse(),
+            ) as urlopen,
+        ):
+            translated = pipeline.translate_source(
+                source,
+                "fr",
+                Path(directory),
+                speaker_labels=False,
+            )
+
+        request_payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertIn("[Général] Bonjour.", request_payload["prompt"])
+        self.assertEqual(
+            translated,
+            "1\n00:00:01,000 --> 00:00:03,000\n[General] Hello.\n",
+        )
+
+    def test_source_batch_does_not_start_qwen_or_import_pyannote(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory) / "media.mp4"
+            output = Path(directory) / "media.srt"
+            media.touch()
+            events = queue.Queue()
+
+            def create_output(video, destination, diarizer, *args):
+                self.assertIsNone(diarizer)
+                destination.write_text("source output", encoding="utf-8")
+                return []
+
+            with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
+                patch.object(pipeline.shutil, "which", return_value="/usr/bin/mock"),
+                patch.object(
+                    pipeline, "whisperx_executable", return_value="/whisperx"
+                ),
+                patch.object(
+                    pipeline.ollama_runtime, "OllamaServer"
+                ) as ollama_server,
+                patch.object(
+                    pipeline.reelsubs_core, "check_ollama"
+                ) as check_ollama,
+                patch.object(
+                    pipeline.reelsubs_core, "ensure_torchaudio_legacy_io"
+                ) as torchaudio_adapter,
+                patch.object(pipeline, "process", side_effect=create_output),
+            ):
+                pipeline.process_batch(
+                    SimpleNamespace(events=events),
+                    [(media, output)],
+                    "",
+                    "balanced",
+                    mode="source",
+                )
+
+            ollama_server.assert_not_called()
+            check_ollama.assert_not_called()
+            torchaudio_adapter.assert_not_called()
+            self.assertTrue(output.exists())
 
     def test_missing_whisperx_is_reported(self):
         with patch.dict(os.environ, {"REELSUB_WHISPERX": "/no/such/whisperx"}):
@@ -572,6 +839,7 @@ class StandardPipelineTests(unittest.TestCase):
                 video_paths=[media],
                 token=Mock(text=Mock(return_value="token")),
                 profile_combo=Mock(currentText=Mock(return_value="balanced")),
+                mode_combo=Mock(currentText=Mock(return_value="full")),
                 parallel_queue_mode=Mock(isChecked=Mock(return_value=False)),
                 model_access_accepted=Mock(isChecked=Mock(return_value=True)),
                 standard_pipeline=Mock(get=Mock(return_value=False)),
@@ -582,7 +850,8 @@ class StandardPipelineTests(unittest.TestCase):
                 ReelSubsApp._start(gui)
             self.assertIs(thread.call_args.kwargs["target"], pipeline.process_batch)
             self.assertEqual(thread.call_args.kwargs["args"],
-                             (gui, [(media, media.with_suffix(".srt"))], "token", "balanced", 1))
+                             (gui, [(media, media.with_suffix(".srt"))], "token",
+                              "balanced", 1, "full"))
             gui.standard_pipeline.get.assert_not_called()
             thread.return_value.start.assert_called_once_with()
 
@@ -656,6 +925,7 @@ class StandardPipelineTests(unittest.TestCase):
             reviewer = Mock(return_value=False)
 
             with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
                 patch.object(pipeline, "transcribe", return_value=(
                     [{"start": 1.0, "end": 3.0, "text": "Hello."}], "en", [])),
                 patch.object(
@@ -705,6 +975,7 @@ class StandardPipelineTests(unittest.TestCase):
                 return True
 
             with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
                 patch.object(pipeline, "transcribe", return_value=(
                     [{"start": 1.0, "end": 3.0, "text": "Hello."}], "en", [])),
                 patch.object(
@@ -747,6 +1018,7 @@ class StandardPipelineTests(unittest.TestCase):
                 return source
 
             with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
                 patch.object(pipeline, "transcribe", return_value=(
                     [{"start": 1.0, "end": 3.0, "text": "Hello."}], "en", [])),
                 patch.object(pipeline.subprocess, "run", return_value=SimpleNamespace(stdout="5.0")),

@@ -108,6 +108,21 @@ def build_srt(
     return "\n".join(entries)
 
 
+def build_transcript_srt(segments: list[dict[str, Any]]) -> str:
+    """Build a source-language SRT without speaker annotations."""
+    entries = []
+    for segment in segments:
+        start = float(segment["start"])
+        end = float(segment["end"])
+        text = str(segment["text"]).strip()
+        entries.append(
+            f"{len(entries) + 1}\n"
+            f"{format_srt_time(start)} --> {format_srt_time(end)}\n"
+            f"{text}\n"
+        )
+    return "\n".join(entries)
+
+
 def validate_srt(text: str) -> tuple[bool, str]:
     text = text.lstrip("\ufeff").strip()
     if not text:
@@ -237,7 +252,9 @@ SRT FILE:
     return run_ollama(prompt)
 
 
-def structure_matches(source_srt: str, new_srt: str) -> bool:
+def structure_matches(
+    source_srt: str, new_srt: str, *, speaker_labels: bool = True
+) -> bool:
     """Check that numbers, timestamps and speaker labels survived editing."""
 
     def skeleton(text: str) -> list[tuple[str, str, str]]:
@@ -246,7 +263,7 @@ def structure_matches(source_srt: str, new_srt: str) -> bool:
             lines = [line.strip() for line in block.splitlines() if line.strip()]
             if len(lines) < 3:
                 return []
-            label = re.match(r"\[[^\]]+\]", lines[2])
+            label = re.match(r"\[[^\]]+\]", lines[2]) if speaker_labels else None
             entries.append((lines[0], lines[1], label.group(0) if label else ""))
         return entries
 
@@ -422,6 +439,8 @@ def import_reference_entry(
     audio_wav: Path,
     label: str,
     library: Path | None = None,
+    *,
+    speaker_labels: bool = True,
 ) -> Path:
     files = (
         ("source SRT", source_srt, {".srt"}),
@@ -440,10 +459,13 @@ def import_reference_entry(
         valid, reason = validate_srt(text)
         if not valid:
             raise ValueError(f"The {description} is invalid: {reason}")
-    if not structure_matches(source_text, english_text):
+    if not structure_matches(
+        source_text, english_text, speaker_labels=speaker_labels
+    ):
         raise ValueError(
             "The source and English SRT files must have matching cue numbers, "
-            "timestamps, and speaker labels."
+            "timestamps"
+            + (", and speaker labels." if speaker_labels else ".")
         )
 
     audio_length = wav_duration(audio_wav)

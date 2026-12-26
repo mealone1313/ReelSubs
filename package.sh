@@ -28,6 +28,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     pyproject.toml \
     packaging/AppRun \
     packaging/pre_package.sh \
+    packaging/reelsubs.spec \
     packaging/THIRD_PARTY_NOTICES.md \
     .github/SECURITY.md \
     noise_reduce.py \

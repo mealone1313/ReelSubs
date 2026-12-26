@@ -9,6 +9,9 @@ The ReelSubs AppImage includes these separately licensed components:
   files are included under `usr/share/licenses/ReelSubs/ffmpeg/`. The matching
   source revision is available at
   <https://github.com/FFmpeg/FFmpeg/commit/f8dfad3613>.
+- Windows and macOS ZIP builds include the FFmpeg executable distributed by
+  the `imageio-ffmpeg` project. Its release package metadata and license are
+  available from <https://github.com/imageio/imageio-ffmpeg>.
 - Python packages and downloaded models retain their respective upstream
   licenses, terms, and access restrictions. See each project and model card
   before redistribution.

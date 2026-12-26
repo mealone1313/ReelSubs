@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -21,13 +22,29 @@ from typing import Any
 OLLAMA_VERSION = "v0.40.26"
 OLLAMA_MODEL = "qwen3:8b"
 OLLAMA_ASSETS = {
-    "x86_64": {
+    "Linux-x86_64": {
         "name": "ollama-linux-amd64.tar.zst",
         "sha256": "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d",
     },
-    "aarch64": {
+    "Linux-aarch64": {
         "name": "ollama-linux-arm64.tar.zst",
         "sha256": "9be76f2e6c315b9d60b4a4bdcf6620e91bb742ab238f0daffb71a4c8e110aaaa",
+    },
+    "Darwin-x86_64": {
+        "name": "ollama-darwin.tgz",
+        "sha256": "9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c",
+    },
+    "Darwin-aarch64": {
+        "name": "ollama-darwin.tgz",
+        "sha256": "9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c",
+    },
+    "Windows-x86_64": {
+        "name": "ollama-windows-amd64.zip",
+        "sha256": "29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891",
+    },
+    "Windows-aarch64": {
+        "name": "ollama-windows-arm64.zip",
+        "sha256": "fe1fd4d173883f2f4cc2dee2b33df05412afdc7ca4635690a3048aaa67687984",
     },
 }
 OLLAMA_ASSET_BASE_URL = (
@@ -42,9 +59,16 @@ def cache_directory() -> Path:
     configured = os.environ.get("REELSUB_OLLAMA_HOME")
     if configured:
         return Path(configured).expanduser()
-    cache_home = Path(
-        os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")
-    ).expanduser()
+    if platform.system() == "Windows":
+        cache_home = Path(
+            os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")
+        )
+    elif platform.system() == "Darwin":
+        cache_home = Path.home() / "Library" / "Caches"
+    else:
+        cache_home = Path(
+            os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")
+        )
     return cache_home / "ReelSubs" / "ollama"
 
 
@@ -53,6 +77,8 @@ def managed_runtime_directory() -> Path:
 
 
 def managed_executable() -> Path:
+    if platform.system() == "Windows":
+        return managed_runtime_directory() / "ollama.exe"
     return managed_runtime_directory() / "bin" / "ollama"
 
 
@@ -158,8 +184,6 @@ def model_cached() -> bool:
 
 
 def current_asset() -> dict[str, str]:
-    if platform.system() != "Linux":
-        raise RuntimeError("The managed Ollama runtime currently supports Linux only.")
     machine = platform.machine().lower()
     aliases = {
         "amd64": "x86_64",
@@ -167,10 +191,12 @@ def current_asset() -> dict[str, str]:
         "arm64": "aarch64",
         "aarch64": "aarch64",
     }
-    architecture = aliases.get(machine)
-    if architecture not in OLLAMA_ASSETS:
-        raise RuntimeError(f"Unsupported Ollama architecture: {platform.machine()}")
-    return OLLAMA_ASSETS[architecture]
+    key = f"{platform.system()}-{aliases.get(machine)}"
+    if key not in OLLAMA_ASSETS:
+        raise RuntimeError(
+            f"Unsupported Ollama platform: {platform.system()} {platform.machine()}"
+        )
+    return OLLAMA_ASSETS[key]
 
 
 def _download_file(
@@ -193,6 +219,57 @@ def _download_file(
 
 
 def _extract_archive(archive_path: Path) -> None:
+    archive_name = archive_path.name.removesuffix(".part")
+    if archive_name.endswith(".zip"):
+        _extract_zip(archive_path)
+        return
+    if archive_name.endswith(".tgz"):
+        _extract_tar_gzip(archive_path)
+        return
+    _extract_tar_zstd(archive_path)
+
+
+def _extract_zip(archive_path: Path) -> None:
+    with zipfile.ZipFile(archive_path) as archive:
+        members = archive.infolist()
+        _stage_archive_members(
+            archive_path,
+            (
+                (
+                    member.filename,
+                    archive.open(member),
+                    member.external_attr >> 16,
+                    None,
+                    False,
+                )
+                for member in members
+                if not member.is_dir()
+            ),
+        )
+
+
+def _extract_tar_gzip(archive_path: Path) -> None:
+    with tarfile.open(archive_path, mode="r:gz") as archive:
+        _stage_archive_members(
+            archive_path,
+            _tar_members(archive),
+        )
+
+
+def _tar_members(archive: tarfile.TarFile):
+    for member in archive:
+        if member.issym() or member.islnk():
+            yield member.name, None, member.mode, member.linkname, member.issym()
+            continue
+        if not member.isfile():
+            continue
+        extracted = archive.extractfile(member)
+        if extracted is None:
+            raise RuntimeError(f"Could not extract Ollama member: {member.name}")
+        yield member.name, extracted, member.mode, None, False
+
+
+def _extract_tar_zstd(archive_path: Path) -> None:
     try:
         import zstandard
     except ImportError as error:
@@ -200,47 +277,79 @@ def _extract_archive(archive_path: Path) -> None:
             "The zstandard package is required to install the managed Ollama runtime."
         ) from error
 
+    with archive_path.open("rb") as compressed:
+        decompressor = zstandard.ZstdDecompressor()
+        with decompressor.stream_reader(compressed) as stream:
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                _stage_archive_members(archive_path, _tar_members(archive))
+
+
+def _stage_archive_members(
+    archive_path: Path, members: Any
+) -> None:
     destination = managed_runtime_directory()
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = Path(
         tempfile.mkdtemp(prefix=f".{OLLAMA_VERSION}-", dir=destination.parent)
     )
     try:
-        with archive_path.open("rb") as compressed:
-            decompressor = zstandard.ZstdDecompressor()
-            with decompressor.stream_reader(compressed) as stream:
-                with tarfile.open(fileobj=stream, mode="r|") as archive:
-                    for member in archive:
-                        relative = Path(member.name)
-                        target = (temporary / relative).resolve()
-                        try:
-                            target.relative_to(temporary.resolve())
-                        except ValueError as error:
-                            raise RuntimeError(
-                                f"Unsafe Ollama archive path: {member.name}"
-                            ) from error
-                        if member.isdir():
-                            target.mkdir(parents=True, exist_ok=True)
-                            continue
-                        if not member.isfile():
-                            continue
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        extracted = archive.extractfile(member)
-                        if extracted is None:
-                            raise RuntimeError(
-                                f"Could not extract Ollama archive member: {member.name}"
-                            )
-                        with extracted, target.open("wb") as output:
-                            shutil.copyfileobj(extracted, output)
-                        target.chmod(member.mode & 0o777)
+        for member_name, source, mode, link_name, symbolic in members:
+            target = (temporary / member_name).resolve()
+            try:
+                target.relative_to(temporary.resolve())
+            except ValueError as error:
+                raise RuntimeError(
+                    f"Unsafe Ollama archive path: {member_name}"
+                ) from error
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source is None:
+                link_name = link_name or ""
+                link_target = (
+                    target.parent / link_name
+                    if symbolic
+                    else temporary / link_name
+                ).resolve()
+                try:
+                    link_target.relative_to(temporary.resolve())
+                except ValueError as error:
+                    raise RuntimeError(
+                        f"Unsafe Ollama link target: {member_name} -> {link_name}"
+                    ) from error
+                relative_target = os.path.relpath(link_target, target.parent)
+                target.symlink_to(relative_target)
+                continue
+            with source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            if platform.system() != "Windows":
+                target.chmod((mode or 0o755) & 0o777)
+        executable_name = "ollama.exe" if platform.system() == "Windows" else "ollama"
+        candidates = [
+            path
+            for path in temporary.rglob(executable_name)
+            if path.is_file()
+        ]
+        if not candidates:
+            raise RuntimeError(
+                f"The Ollama archive did not contain {executable_name}."
+            )
         installed = managed_executable()
-        replacement = temporary / "bin" / "ollama"
-        if not replacement.is_file():
-            raise RuntimeError("The Ollama archive did not contain bin/ollama.")
+        replacement = candidates[0]
+        bin_directory = temporary / "bin"
+        if platform.system() == "Darwin":
+            bin_directory.mkdir(exist_ok=True)
+            for companion in list(replacement.parent.iterdir()):
+                if companion == bin_directory:
+                    continue
+                shutil.move(companion, bin_directory / companion.name)
+        elif platform.system() != "Windows":
+            bin_directory.mkdir(exist_ok=True)
+            if replacement != bin_directory / executable_name:
+                shutil.copy2(replacement, bin_directory / executable_name)
         if destination.exists():
             shutil.rmtree(destination)
         temporary.rename(destination)
-        installed.chmod(0o755)
+        if platform.system() != "Windows":
+            installed.chmod(0o755)
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)

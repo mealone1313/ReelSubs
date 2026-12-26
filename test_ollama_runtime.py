@@ -1,7 +1,9 @@
 import io
 import json
 import os
+import tarfile
 import unittest
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -11,6 +13,110 @@ from setup_wizard import ModelDownloadWorker
 
 
 class OllamaRuntimeTests(unittest.TestCase):
+    def test_current_asset_selects_windows_and_macos_downloads(self):
+        with (
+            patch("ollama_runtime.platform.system", return_value="Windows"),
+            patch("ollama_runtime.platform.machine", return_value="AMD64"),
+        ):
+            self.assertEqual(
+                ollama_runtime.current_asset()["name"],
+                "ollama-windows-amd64.zip",
+            )
+        with (
+            patch("ollama_runtime.platform.system", return_value="Darwin"),
+            patch("ollama_runtime.platform.machine", return_value="arm64"),
+        ):
+            self.assertEqual(
+                ollama_runtime.current_asset()["name"],
+                "ollama-darwin.tgz",
+            )
+
+    def test_extracts_windows_zip_to_managed_runtime(self):
+        with TemporaryDirectory() as directory:
+            archive_path = Path(directory) / "ollama-windows-amd64.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("ollama.exe", b"windows-runtime")
+                archive.writestr("lib/ollama/model.dll", b"library")
+            cache = Path(directory) / "cache"
+
+            with (
+                patch("ollama_runtime.platform.system", return_value="Windows"),
+                patch(
+                    "ollama_runtime.cache_directory", return_value=cache
+                ),
+            ):
+                ollama_runtime._extract_archive(archive_path)
+
+                self.assertEqual(
+                    ollama_runtime.managed_executable().read_bytes(),
+                    b"windows-runtime",
+                )
+                self.assertTrue(
+                    (
+                        ollama_runtime.managed_runtime_directory()
+                        / "lib"
+                        / "ollama"
+                        / "model.dll"
+                    ).is_file()
+                )
+
+    def test_extracts_macos_runtime_with_companion_binaries(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            source.mkdir()
+            (source / "ollama").write_bytes(b"ollama")
+            (source / "llama-server").write_bytes(b"helper")
+            (source / "libllama.1.dylib").write_bytes(b"library")
+            archive_path = Path(directory) / "ollama-darwin.tgz"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                archive.add(source / "ollama", arcname="ollama")
+                archive.add(source / "llama-server", arcname="llama-server")
+                archive.add(
+                    source / "libllama.1.dylib",
+                    arcname="libllama.1.dylib",
+                )
+                link = tarfile.TarInfo("libllama.dylib")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "libllama.1.dylib"
+                archive.addfile(link)
+            cache = Path(directory) / "cache"
+
+            with (
+                patch("ollama_runtime.platform.system", return_value="Darwin"),
+                patch("ollama_runtime.cache_directory", return_value=cache),
+            ):
+                ollama_runtime._extract_archive(archive_path)
+
+                runtime = ollama_runtime.managed_runtime_directory() / "bin"
+                self.assertTrue((runtime / "ollama").is_file())
+                self.assertTrue((runtime / "llama-server").is_file())
+                self.assertTrue((runtime / "libllama.dylib").is_symlink())
+                self.assertEqual(
+                    (runtime / "libllama.dylib").read_bytes(), b"library"
+                )
+
+    def test_cache_directory_uses_native_windows_and_macos_roots(self):
+        with (
+            patch.dict(os.environ, {"LOCALAPPDATA": r"C:\Users\Test\AppData\Local"}),
+            patch("ollama_runtime.platform.system", return_value="Windows"),
+        ):
+            self.assertEqual(
+                ollama_runtime.cache_directory().parts[-2:],
+                ("ReelSubs", "ollama"),
+            )
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("ollama_runtime.platform.system", return_value="Darwin"),
+            patch(
+                "ollama_runtime.Path.home",
+                return_value=Path("/Users/test"),
+            ),
+        ):
+            self.assertEqual(
+                ollama_runtime.cache_directory(),
+                Path("/Users/test/Library/Caches/ReelSubs/ollama"),
+            )
+
     def test_base_url_uses_private_managed_port(self):
         with (
             TemporaryDirectory() as directory,

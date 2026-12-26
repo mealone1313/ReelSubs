@@ -80,7 +80,6 @@ class SetupWizardTests(unittest.TestCase):
             status = setup_wizard.runtime_status()
 
         self.assertIn("Ready — FFmpeg", status)
-        self.assertIn("Ready — FFprobe", status)
         self.assertIn("Ready — WhisperX", status)
         self.assertIn("Available memory: 8.0 GiB", status)
         self.assertEqual(

@@ -147,8 +147,6 @@ def runtime_status() -> list[str]:
     import standard_pipeline
 
     checks = [
-        ("FFmpeg", shutil.which("ffmpeg")),
-        ("FFprobe", shutil.which("ffprobe")),
         ("PyTorch", _module_available("torch")),
         ("Demucs", _module_available("demucs")),
         ("pyannote.audio", _module_available("pyannote.audio")),
@@ -159,12 +157,18 @@ def runtime_status() -> list[str]:
         whisperx = True
     except RuntimeError:
         whisperx = False
+    try:
+        standard_pipeline.ffmpeg_executable()
+        ffmpeg = True
+    except RuntimeError:
+        ffmpeg = False
 
     lines = [
         f"{'Ready' if found else 'Missing'} — {name}"
         for name, found in checks
     ]
     lines.append(f"{'Ready' if whisperx else 'Missing'} — WhisperX")
+    lines.append(f"{'Ready' if ffmpeg else 'Missing'} — FFmpeg")
     lines.append(ollama_runtime.runtime_status())
     lines.append(f"CPU threads: {os.cpu_count() or 'unknown'}")
     memory = _available_memory_gib()
@@ -191,14 +195,15 @@ def runtime_status() -> list[str]:
 def _download_prerequisite_errors() -> list[str]:
     import standard_pipeline
 
-    errors = [
-        f"Missing command: {command}"
-        for command in ("ffmpeg", "ffprobe")
-        if shutil.which(command) is None
-    ]
+    errors: list[str] = []
+    try:
+        standard_pipeline.ffmpeg_executable()
+    except RuntimeError as error:
+        errors.append(f"FFmpeg is unavailable: {error}")
     errors.extend(
         f"Missing Python package: {name}"
         for name in (
+            "imageio_ffmpeg",
             "torch",
             "demucs",
             "pyannote.audio",

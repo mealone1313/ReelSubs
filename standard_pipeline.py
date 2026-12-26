@@ -55,9 +55,59 @@ PROCESSING_PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 
+PROCESSING_MODES: dict[str, dict[str, Any]] = {
+    "full": {
+        "speaker_labels": True,
+        "translate": True,
+        "polish": True,
+        "description": "speaker-labeled English subtitles",
+    },
+    "source": {
+        "speaker_labels": False,
+        "translate": False,
+        "polish": False,
+        "description": "source-language transcript without speaker labels",
+    },
+    "english": {
+        "speaker_labels": False,
+        "translate": True,
+        "polish": True,
+        "description": "English subtitles without speaker labels",
+    },
+}
+
 OLLAMA_MAX_RETRIES = 3
 OLLAMA_BASE_BACKOFF_SECONDS = 2
 OLLAMA_CHUNK_SIZE = 80
+
+
+def ffmpeg_executable() -> str:
+    configured = os.environ.get("REELSUB_FFMPEG")
+    candidate = configured or shutil.which("ffmpeg")
+    if candidate:
+        return candidate
+    try:
+        import imageio_ffmpeg
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError) as error:
+        raise RuntimeError(
+            "FFmpeg is unavailable. Install FFmpeg or include imageio-ffmpeg."
+        ) from error
+    if not Path(bundled).is_file():
+        raise RuntimeError("The bundled FFmpeg executable was not found.")
+    return bundled
+
+
+def audio_duration(path: Path) -> float:
+    import wave
+
+    try:
+        with wave.open(str(path), "rb") as audio_file:
+            frame_rate = audio_file.getframerate()
+            return audio_file.getnframes() / frame_rate
+    except (EOFError, OSError, wave.Error) as error:
+        raise RuntimeError(f"Could not read WAV duration: {path}: {error}") from error
 
 
 def profile_settings(profile: str) -> tuple[str, dict[str, Any]]:
@@ -66,6 +116,15 @@ def profile_settings(profile: str) -> tuple[str, dict[str, Any]]:
     if settings is None:
         choices = ", ".join(sorted(PROCESSING_PROFILES))
         raise ValueError(f"Unknown processing profile '{profile}'. Choose from: {choices}.")
+    return normalized, settings
+
+
+def mode_settings(mode: str) -> tuple[str, dict[str, Any]]:
+    normalized = mode.strip().lower()
+    settings = PROCESSING_MODES.get(normalized)
+    if settings is None:
+        choices = ", ".join(sorted(PROCESSING_MODES))
+        raise ValueError(f"Unknown processing mode '{mode}'. Choose from: {choices}.")
     return normalized, settings
 
 
@@ -92,15 +151,23 @@ def tuned_whisperx_settings(settings: dict[str, Any]) -> tuple[int, int, int]:
     return cores, batch_size, threads
 
 
-def write_model_versions(work: Path) -> None:
+def write_model_versions(work: Path, mode: str = "full") -> None:
+    _, mode_config = mode_settings(mode)
     with (work / "model_versions.json").open("x", encoding="utf-8") as file:
         json.dump(
             {
                 "whisperx": WHISPERX_MODEL,
                 "demucs": DEMUC_MODEL,
-                "translation": QWEN_TRANSLATE_MODEL,
-                "polish": QWEN_POLISH_MODEL,
-                "pyannote": PYANNOTE_MODEL,
+                "translation": (
+                    QWEN_TRANSLATE_MODEL if mode_config["translate"] else None
+                ),
+                "polish": (
+                    QWEN_POLISH_MODEL if mode_config["polish"] else None
+                ),
+                "pyannote": (
+                    PYANNOTE_MODEL if mode_config["speaker_labels"] else None
+                ),
+                "processing_mode": mode,
             },
             file,
             indent=2,
@@ -173,6 +240,8 @@ def run_command(command: list[str], stage: str, log_path: Path) -> None:
 
 
 def whisperx_executable() -> str:
+    if getattr(sys, "frozen", False):
+        return sys.executable
     configured = os.environ.get("REELSUB_WHISPERX")
     candidate = configured or shutil.which("whisperx")
     if not candidate or not Path(candidate).is_file() or not os.access(candidate, os.X_OK):
@@ -181,6 +250,19 @@ def whisperx_executable() -> str:
 
 
 def demucs_command(clean_audio: Path, output_directory: Path) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [
+            sys.executable,
+            "--reelsubs-worker",
+            "demucs",
+            "-n",
+            DEMUC_MODEL,
+            "-d",
+            "cpu",
+            "-o",
+            str(output_directory),
+            str(clean_audio),
+        ]
     disable_nnpack = (
         "import torch; "
         "torch.backends.nnpack.set_flags(False); "
@@ -212,12 +294,16 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
         output = work / name
         output.mkdir()
         log_path = work / f"{name}.log"
-        command = [executable, str(audio), "--model", WHISPERX_MODEL,
+        command = (
+            [executable, "--reelsubs-worker", "whisperx"]
+            if getattr(sys, "frozen", False)
+            else [executable]
+        )
+        command += [str(audio), "--model", WHISPERX_MODEL,
                    "--device", "cpu", "--compute_type", "int8",
                    "--batch_size", str(batch_size), "--threads", str(threads),
                    "--vad_method", "silero", "--task", "transcribe",
-                   "--output_format", "json", "--output_dir", str(output),
-                   "--log-level", "info"]
+                   "--output_format", "json", "--output_dir", str(output)]
         if not align:
             command.append("--no_align")
         run_command(command, "WhisperX", log_path)
@@ -338,14 +424,24 @@ def request_ollama_edits(
     )
 
 
-def edit_source(source: str, language: str, work: Path, *, polish: bool = False,
-                temperature: float = 0.0) -> str:
+def edit_source(
+    source: str,
+    language: str,
+    work: Path,
+    *,
+    polish: bool = False,
+    temperature: float = 0.0,
+    speaker_labels: bool = True,
+) -> str:
     segments = parse_srt(source)
     if language == "en" and not polish:
         return source
     inputs = []
     for index, segment in enumerate(segments, 1):
-        inputs.append({"id": index, "text": re.sub(r"^\[[^\]]+\]\s*", "", segment["text"])})
+        text = segment["text"]
+        if speaker_labels:
+            text = re.sub(r"^\[[^\]]+\]\s*", "", text)
+        inputs.append({"id": index, "text": text})
     instruction = (
         "Polish each English subtitle for grammar, clarity and readability without changing meaning."
         if polish else f"Translate each source subtitle into English. Source language code: {language}."
@@ -388,22 +484,51 @@ def edit_source(source: str, language: str, work: Path, *, polish: bool = False,
         if not isinstance(text, str) or not text.strip() or "\n" in text or "\r" in text:
             raise ValueError(f"Qwen3 returned invalid text for cue {index}.")
         lines = block.splitlines()
-        label = re.match(r"^\[[^\]]+\]", lines[2])
-        if not label:
-            raise ValueError(f"Missing speaker label in cue {index}.")
-        output.append(f"{lines[0]}\n{lines[1]}\n{label.group(0)} {text.strip()}")
+        prefix = ""
+        if speaker_labels:
+            label = re.match(r"^\[[^\]]+\]", lines[2])
+            prefix = f"{label.group(0)} " if label else ""
+        output.append(f"{lines[0]}\n{lines[1]}\n{prefix}{text.strip()}")
     result = "\n\n".join(output) + "\n"
-    if not reelsubs_core.structure_matches(source, result):
+    if not reelsubs_core.structure_matches(
+        source, result, speaker_labels=speaker_labels
+    ):
         raise ValueError("Translation changed subtitle structure.")
     return result
 
 
-def translate_source(source: str, language: str, work: Path, *, temperature: float = 0.0) -> str:
-    return edit_source(source, language, work, temperature=temperature)
+def translate_source(
+    source: str,
+    language: str,
+    work: Path,
+    *,
+    temperature: float = 0.0,
+    speaker_labels: bool = True,
+) -> str:
+    return edit_source(
+        source,
+        language,
+        work,
+        temperature=temperature,
+        speaker_labels=speaker_labels,
+    )
 
 
-def polish_source(source: str, work: Path, *, temperature: float = 0.0) -> str:
-    return edit_source(source, "en", work, polish=True, temperature=temperature)
+def polish_source(
+    source: str,
+    work: Path,
+    *,
+    temperature: float = 0.0,
+    speaker_labels: bool = True,
+) -> str:
+    return edit_source(
+        source,
+        "en",
+        work,
+        polish=True,
+        temperature=temperature,
+        speaker_labels=speaker_labels,
+    )
 
 
 def process(
@@ -413,8 +538,10 @@ def process(
     log: Callable[[str], None],
     profile: str = "balanced",
     reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
+    mode: str = "full",
 ) -> list[str]:
     profile_name, settings = profile_settings(profile)
+    mode_name, mode_config = mode_settings(mode)
     if output.exists():
         raise FileExistsError(f"Subtitle output already exists: {output}")
     with tempfile.TemporaryDirectory(
@@ -424,17 +551,18 @@ def process(
         audio = work / "audio.wav"
         clean = work / "denoised.wav"
         log(f"Extracting audio: {video.name}")
-        run_command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+        run_command([ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
                      "-i", str(video), "-vn", "-c:a", "pcm_s16le", "-ar", "44100",
                      "-ac", "2", str(audio)], "FFmpeg extraction", work / "extract.log")
         log(f"Applying '{profile_name}' processing profile.")
-        run_command(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+        run_command([ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
                      "-i", str(audio), "-af", settings["noise_filter"],
                      "-c:a", "pcm_s16le", str(clean)], "Noise reduction", work / "denoise.log")
-        write_model_versions(work)
-        log(f"Pinned models: WhisperX={WHISPERX_MODEL}, Demucs={DEMUC_MODEL}, "
-            f"Translate={QWEN_TRANSLATE_MODEL}, Polish={QWEN_POLISH_MODEL}, "
-            f"Pyannote={PYANNOTE_MODEL}.")
+        write_model_versions(work, mode_name)
+        log(
+            f"Output mode: {mode_name} ({mode_config['description']}); "
+            f"profile: {profile_name}."
+        )
         log(f"Separating audio with Demucs {DEMUC_MODEL}.")
         run_command(demucs_command(clean, work / "separated"),
                     "Demucs", work / "demucs.log")
@@ -444,7 +572,16 @@ def process(
                 raise RuntimeError(f"Demucs did not produce {stem}.wav.")
         vocals = stem_dir / "vocals.wav"
         return finish(
-            vocals, work, output, diarizer, log, profile_name, settings, reviewer, video
+            vocals,
+            work,
+            output,
+            diarizer,
+            log,
+            profile_name,
+            settings,
+            reviewer,
+            video,
+            mode_name,
         )
 
 
@@ -452,51 +589,73 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
            log: Callable[[str], None], profile: str,
            settings: dict[str, Any],
            reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
-           video: Path | None = None) -> list[str]:
+           video: Path | None = None,
+           mode: str = "full") -> list[str]:
+    mode_name, mode_config = mode_settings(mode)
     log(f"Transcribing and aligning source language with WhisperX {WHISPERX_MODEL}.")
     segments, language, warnings = transcribe(vocals, work, log, settings)
     for segment in segments:
         if not all(key in segment for key in ("start", "end", "text")):
             raise ValueError("WhisperX produced a segment without cue timing or text.")
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(vocals)],
-        check=True, capture_output=True, text=True,
-    )
-    check_duration(segments, float(probe.stdout.strip()))
-    log("Running pyannote speaker diarization on vocals.")
-    annotation = diarizer(str(vocals))
-    turns = [(float(turn.start), float(turn.end), label)
-             for turn, _, label in annotation.itertracks(yield_label=True)]
-    with (work / "speaker_segments.json").open("x", encoding="utf-8") as f:
-        json.dump([{"start": start, "end": end, "speaker": label}
-                   for start, end, label in turns], f, indent=2)
-    source = reelsubs_core.build_srt(segments, turns)
+    check_duration(segments, audio_duration(vocals))
+    if mode_config["speaker_labels"]:
+        log("Running pyannote speaker diarization on vocals.")
+        if diarizer is None:
+            raise RuntimeError("Full mode requires a configured pyannote diarizer.")
+        annotation = diarizer(str(vocals))
+        turns = [(float(turn.start), float(turn.end), label)
+                 for turn, _, label in annotation.itertracks(yield_label=True)]
+        with (work / "speaker_segments.json").open("x", encoding="utf-8") as f:
+            json.dump([{"start": start, "end": end, "speaker": label}
+                       for start, end, label in turns], f, indent=2)
+        source = reelsubs_core.build_srt(segments, turns)
+    else:
+        log("Skipping speaker diarization for this output mode.")
+        source = reelsubs_core.build_transcript_srt(segments)
     parse_srt(source)
     with (work / "source.srt").open("x", encoding="utf-8") as f:
         f.write(source)
-    log(f"Translating source cues from {language} to English with {QWEN_TRANSLATE_MODEL}.")
-    translated = translate_source(source, language, work,
-                                  temperature=settings["translation_temperature"])
+    if mode_config["translate"]:
+        log(f"Translating source cues from {language} to English with {QWEN_TRANSLATE_MODEL}.")
+        translation_kwargs = {
+            "temperature": settings["translation_temperature"],
+        }
+        if not mode_config["speaker_labels"]:
+            translation_kwargs["speaker_labels"] = False
+        translated = translate_source(
+            source, language, work, **translation_kwargs
+        )
+    else:
+        log("Keeping detected source language; translation is disabled.")
+        translated = source
     with (work / "translated.srt").open("x", encoding="utf-8") as f:
         f.write(translated)
-    if settings["skip_polish"]:
-        log("Skipping polish stage for fast profile.")
+    if settings["skip_polish"] or not mode_config["polish"]:
+        log("Skipping polish stage for this output mode or profile.")
         polished = translated
     else:
         log(f"Polishing English subtitles with {QWEN_POLISH_MODEL}.")
-        polished = polish_source(translated, work,
-                                 temperature=settings["polish_temperature"])
+        polish_kwargs = {"temperature": settings["polish_temperature"]}
+        if not mode_config["speaker_labels"]:
+            polish_kwargs["speaker_labels"] = False
+        polished = polish_source(translated, work, **polish_kwargs)
     with (work / "final.srt").open("x", encoding="utf-8") as f:
         f.write(polished)
     parse_srt(polished)
-    if not reelsubs_core.structure_matches(translated, polished):
+    if not reelsubs_core.structure_matches(
+        translated,
+        polished,
+        speaker_labels=mode_config["speaker_labels"],
+    ):
         raise ValueError("Qwen3 changed cue count, timestamps, or speaker labels; candidate rejected.")
     warnings += quality_checks(polished)
     with (work / "quality_report.json").open("x", encoding="utf-8") as f:
         json.dump({"warnings": warnings, "word_timestamps": "source language only; see whisperx/vocals.json",
                    "text_editor_final_review": "pending approval",
-                   "processing_profile": profile}, f, indent=2)
+                   "processing_profile": profile,
+                   "processing_mode": mode_name,
+                   "speaker_labels": mode_config["speaker_labels"],
+                   "translated_to_english": mode_config["translate"] and language != "en"}, f, indent=2)
     if reviewer is not None and video is not None:
         log(f"Waiting for approval of generated subtitles: {output}")
         approved = reviewer(
@@ -524,27 +683,33 @@ def process_batch(
     token: str,
     profile: str = "balanced",
     max_workers: int = 1,
+    mode: str = "full",
 ) -> None:
     ollama_server: ollama_runtime.OllamaServer | None = None
     try:
         profile_name, _ = profile_settings(profile)
-        for command in ("ffmpeg", "ffprobe"):
-            if not shutil.which(command):
-                raise RuntimeError(f"{command} is required for the standard pipeline.")
+        mode_name, mode_config = mode_settings(mode)
+        ffmpeg_executable()
         whisperx_executable()
-        ollama_server = ollama_runtime.OllamaServer()
-        ollama_server.__enter__()
-        ready, reason = reelsubs_core.check_ollama()
-        if not ready:
-            raise RuntimeError(f"Ollama/Qwen3 is required: {reason}")
-        reelsubs_core.ensure_torchaudio_legacy_io()
-        reelsubs_core.ensure_huggingface_hub_auth_compatibility()
-        reelsubs_core.ensure_pyannote_checkpoint_compatibility()
-        from pyannote.audio import Pipeline
+        if mode_config["translate"]:
+            ollama_server = ollama_runtime.OllamaServer()
+            ollama_server.__enter__()
+            ready, reason = reelsubs_core.check_ollama()
+            if not ready:
+                raise RuntimeError(f"Ollama/Qwen3 is required: {reason}")
+        if mode_config["speaker_labels"]:
+            reelsubs_core.ensure_torchaudio_legacy_io()
+            reelsubs_core.ensure_huggingface_hub_auth_compatibility()
+            reelsubs_core.ensure_pyannote_checkpoint_compatibility()
+            from pyannote.audio import Pipeline
+        else:
+            Pipeline = None
 
         local_state = threading.local()
 
         def diarizer_for_thread() -> Any:
+            if Pipeline is None:
+                return None
             pipeline = getattr(local_state, "pipeline", None)
             if pipeline is None:
                 parameters = inspect.signature(Pipeline.from_pretrained).parameters
@@ -586,6 +751,7 @@ def process_batch(
                 "english_srt": english_srt,
                 "completed": completed,
                 "approved": False,
+                "processing_mode": mode_name,
             }
             gui.events.put(("review_srt", request))
             completed.wait()
@@ -601,6 +767,7 @@ def process_batch(
                 lambda message: gui.events.put(("log", message)),
                 profile_name,
                 review_output,
+                mode_name,
             )
             if not output.exists():
                 return "deleted", output, warnings
@@ -609,6 +776,9 @@ def process_batch(
         failures = []
         completed = skipped = deleted = 0
         gui.events.put(("log", f"Processing profile: {profile_name}"))
+        gui.events.put(
+            ("log", f"Output mode: {mode_name} ({mode_config['description']})")
+        )
         gui.events.put(("log", f"Queue workers: {requested_workers}"))
         if requested_workers == 1:
             for video, output in jobs:
