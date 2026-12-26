@@ -35,6 +35,7 @@ jobs:
         env:
           TORCH_INDEX: ${{ matrix.torch_index }}
           TORCH_VERSION: ${{ matrix.torch_version }}
+          CMAKE_POLICY_VERSION_MINIMUM: ${{ runner.os == 'macOS' && '3.5' || '' }}
         run: |
           python -m pip install --upgrade pip setuptools wheel
           if [[ -n "$TORCH_INDEX" ]]; then
