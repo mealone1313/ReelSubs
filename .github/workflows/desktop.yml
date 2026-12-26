@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   build:
+    defaults:
+      run:
+        shell: bash -l {0}
     strategy:
       fail-fast: false
       matrix:
@@ -21,17 +24,22 @@ jobs:
           - os: macos-15-intel
             platform: macos-x86_64
             torch_index: ""
-            torch_version: "2.2.2"
+            torch_version: "2.8.0"
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
         with:
           python-version: "3.12"
+      - uses: conda-incubator/setup-miniconda@v4.1.0
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.12"
+          channels: conda-forge
       - name: Install build dependencies
-        shell: bash
         env:
           TORCH_INDEX: ${{ matrix.torch_index }}
           TORCH_VERSION: ${{ matrix.torch_version }}
@@ -40,14 +48,34 @@ jobs:
           if [[ -n "$TORCH_INDEX" ]]; then
             python -m pip install --index-url "$TORCH_INDEX" \
               "torch==$TORCH_VERSION" "torchaudio==$TORCH_VERSION"
+            python -m pip install -r requirements.txt
+            python -m pip install -r requirements-whisperx.txt
           else
-            python -m pip install \
+            conda install -y -c conda-forge \
+              "pytorch=$TORCH_VERSION" "torchaudio=$TORCH_VERSION"
+            python -m pip install -r requirements.txt -r requirements-whisperx.txt \
               "torch==$TORCH_VERSION" "torchaudio==$TORCH_VERSION"
           fi
-          python -m pip install -r requirements.txt
-          python -m pip install -r requirements-whisperx.txt
           python -m pip install "pyinstaller>=6,<7"
           python -m pip check
+      - name: Smoke-test macOS audio decoding
+        if: runner.os == 'macOS'
+        run: |
+          python - <<'PY'
+          import tempfile
+          import wave
+          import torchaudio
+          from pyannote.audio.core.io import Audio
+
+          with tempfile.NamedTemporaryFile(suffix=".wav") as audio:
+              with wave.open(audio.name, "wb") as wav:
+                  wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                  wav.writeframes(b"\0\0" * 16000)
+              samples, rate = torchaudio.load(audio.name)
+              assert samples.shape == (1, 16000) and rate == 16000
+              samples, rate = Audio()(audio.name)
+              assert samples.shape == (1, 16000) and rate == 16000
+          PY
       - name: Compile application modules
         run: python -m py_compile ollama_runtime.py reelsubs_core.py reelsubs_qt.py setup_wizard.py standard_pipeline.py
       - name: Build desktop application
@@ -68,6 +96,7 @@ jobs:
             test -f dist/ReelSubs/ReelSubs.exe
           else
             test -x dist/ReelSubs/ReelSubs
+            dist/ReelSubs/ReelSubs --reelsubs-worker whisperx --help
           fi
       - uses: actions/upload-artifact@v4
         with:
