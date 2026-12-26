@@ -1,4 +1,6 @@
 import unittest
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -27,20 +29,54 @@ from reelsubs_core import (
     import_reference_entry,
     is_model_access_accepted,
     load_saved_token,
+    save_token,
     proofread_with_ollama,
     pyannote_model_access_error,
     reference_library_entries,
     save_model_access_acceptance,
+    save_setup_wizard_dismissed,
     speaker_for_segment,
+    setup_wizard_dismissed,
     subtitle_output_paths,
     structure_matches,
     translate_with_ollama,
     validate_srt,
 )
-from reelsubs_qt import DropQueue, MediaQueue, ReelSubsApp
+from reelsubs_qt import (
+    DropQueue,
+    MediaQueue,
+    ReelSubsApp,
+    application_icon_path,
+)
 
 
 class SubtitleHelpersTests(unittest.TestCase):
+    def test_frozen_desktop_build_opens_first_run_wizard(self):
+        qt_app = QApplication.instance() or QApplication([])
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("reelsubs_qt.sys.frozen", True, create=True),
+            patch(
+                "reelsubs_core.setup_wizard_dismissed",
+                return_value=False,
+            ),
+            patch("reelsubs_qt.QTimer.singleShot") as single_shot,
+        ):
+            application = ReelSubsApp()
+            self.addCleanup(application.close)
+
+        self.assertTrue(qt_app)
+        single_shot.assert_called_once()
+        self.assertEqual(single_shot.call_args.args[0], 0)
+    def test_application_icon_path_uses_appimage_asset(self):
+        with TemporaryDirectory() as directory:
+            icon_path = Path(directory) / "icons" / "reelsubs.png"
+            icon_path.parent.mkdir()
+            icon_path.write_bytes(b"image")
+
+            with patch.dict(os.environ, {"APPDIR": directory}):
+                self.assertEqual(application_icon_path(), icon_path)
+
     def test_application_sets_its_window_icon(self):
         qt_app = QApplication.instance() or QApplication([])
         with (
@@ -121,6 +157,7 @@ class SubtitleHelpersTests(unittest.TestCase):
             app.video_paths = [Path("/queue/unchanged.mp4")]
             app.processing_profile = Mock(currentText=Mock(return_value="balanced"))
             app.profile_combo = app.processing_profile
+            app.mode_combo = Mock(currentText=Mock(return_value="full"))
             app.parallel_queue_mode = Mock(isChecked=Mock(return_value=False))
             app.token = Mock(text=Mock(return_value="token"))
             app.model_access_accepted = Mock(isChecked=Mock(return_value=True))
@@ -135,7 +172,8 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertEqual(
                 thread.call_args.kwargs["args"],
                 (app, [(folder / "a.mp4", folder / "a.srt"),
-                       (folder / "b.mp4", folder / "b.srt")], "token", "balanced", 1),
+                       (folder / "b.mp4", folder / "b.srt")],
+                 "token", "balanced", 1, "full"),
             )
             self.assertIs(thread.call_args.kwargs["target"], standard_pipeline.process_batch)
             thread.return_value.start.assert_called_once_with()
@@ -157,6 +195,7 @@ class SubtitleHelpersTests(unittest.TestCase):
             app.video_paths = [video]
             app.processing_profile = Mock(currentText=Mock(return_value="balanced"))
             app.profile_combo = app.processing_profile
+            app.mode_combo = Mock(currentText=Mock(return_value="full"))
             app.parallel_queue_mode = Mock(isChecked=Mock(return_value=True))
             app.token = Mock(text=Mock(return_value="token"))
             app.model_access_accepted = Mock(isChecked=Mock(return_value=True))
@@ -173,7 +212,50 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertIs(thread.call_args.kwargs["target"], standard_pipeline.process_batch)
             self.assertEqual(
                 thread.call_args.kwargs["args"],
-                (app, [(video, video.with_suffix(".srt"))], "token", "balanced", 2),
+                (
+                    app,
+                    [(video, video.with_suffix(".srt"))],
+                    "token",
+                    "balanced",
+                    2,
+                    "full",
+                ),
+            )
+
+    def test_source_mode_does_not_require_hugging_face_access(self):
+        with TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.mp4"
+            video.touch()
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.video_paths = [video]
+            app.profile_combo = Mock(currentText=Mock(return_value="balanced"))
+            app.mode_combo = Mock(currentText=Mock(return_value="source"))
+            app.parallel_queue_mode = Mock(isChecked=Mock(return_value=False))
+            app.token = Mock(text=Mock(return_value=""))
+            app.model_access_accepted = Mock(isChecked=Mock(return_value=False))
+            app.start_button = Mock()
+            app.folder_button = Mock()
+            app.progress = Mock()
+            app._write_log = Mock()
+
+            with (
+                patch("reelsubs_qt.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("reelsubs_qt.threading.Thread") as thread,
+                patch("reelsubs_qt.QMessageBox.critical") as critical,
+            ):
+                app._start()
+
+            critical.assert_not_called()
+            self.assertEqual(
+                thread.call_args.kwargs["args"],
+                (
+                    app,
+                    [(video, video.with_suffix(".srt"))],
+                    "",
+                    "balanced",
+                    1,
+                    "source",
+                ),
             )
 
     def test_srt_review_delete_and_approve_without_library(self):
@@ -252,7 +334,12 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertTrue(request["library_added"])
             self.assertTrue(request["completed"].is_set())
             importer.assert_called_once_with(
-                source, english, audio, "video", root / "library"
+                source,
+                english,
+                audio,
+                "video",
+                root / "library",
+                speaker_labels=True,
             )
             self.assertFalse(output.exists())
 
@@ -294,6 +381,41 @@ class SubtitleHelpersTests(unittest.TestCase):
             importer.assert_not_called()
             self.assertFalse(request["output"].exists())
 
+    def test_source_mode_does_not_offer_english_reference_library(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "source.srt"
+            source.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\nHola.\n",
+                encoding="utf-8",
+            )
+            final = Path(directory) / "final.srt"
+            final.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            app = ReelSubsApp.__new__(ReelSubsApp)
+            app.root = Mock()
+            app._write_log = Mock()
+            request = {
+                "video": Path(directory) / "video.mp4",
+                "output": Path(directory) / "video.srt",
+                "source_srt": source,
+                "audio_wav": Path(directory) / "audio.wav",
+                "english_srt": final,
+                "completed": threading.Event(),
+                "processing_mode": "source",
+            }
+
+            with (
+                patch.object(
+                    app, "_show_srt_approval_dialog", return_value=True
+                ),
+                patch("reelsubs_qt.QMessageBox.question") as question,
+                patch("reelsubs_core.import_reference_entry") as importer,
+            ):
+                app._review_srt_request(request)
+
+            question.assert_not_called()
+            importer.assert_not_called()
+            self.assertTrue(request["approved"])
+
     def test_srt_verification_opens_in_text_editor(self):
         with TemporaryDirectory() as directory:
             final = Path(directory) / "final.srt"
@@ -327,58 +449,74 @@ class SubtitleHelpersTests(unittest.TestCase):
 
     def test_proofread_with_ollama_runs_qwen3_and_returns_trimmed_output(self):
         srt_text = "1\n00:00:01,000 --> 00:00:02,000\nHello.\n"
-        result = Mock(stdout="  " + srt_text + "\n")
+        response = io.BytesIO(
+            json.dumps({"response": "  " + srt_text + "\n"}).encode()
+        )
 
-        with patch("reelsubs_core.subprocess.run", return_value=result) as run:
+        with (
+            patch("reelsubs_core.ollama_runtime.OllamaServer"),
+            patch(
+                "reelsubs_core.ollama_runtime.base_url",
+                return_value="http://127.0.0.1:11435",
+            ),
+            patch(
+                "reelsubs_core.urllib.request.urlopen", return_value=response
+            ) as urlopen,
+        ):
             proofread = proofread_with_ollama(srt_text)
 
         self.assertEqual(proofread, srt_text.strip())
-        run.assert_called_once()
-        args, kwargs = run.call_args
-        self.assertEqual(args[0], ["ollama", "run", "qwen3", "--think=false"])
-        self.assertIn("Return ONLY the complete corrected SRT file.", kwargs["input"])
-        self.assertIn("television audio, radio broadcasts", kwargs["input"])
-        self.assertIn("advertising, song lyrics", kwargs["input"])
-        self.assertIn("(BACKGROUND)", kwargs["input"])
-        self.assertIn("Do not modify timestamps or speaker labels", kwargs["input"])
-        self.assertIn(srt_text, kwargs["input"])
-        self.assertTrue(kwargs["capture_output"])
-        self.assertTrue(kwargs["text"])
-        self.assertTrue(kwargs["check"])
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, "http://127.0.0.1:11435/api/generate")
+        self.assertEqual(payload["model"], "qwen3:8b")
+        self.assertFalse(payload["think"])
+        self.assertIn("Return ONLY the complete corrected SRT file.", payload["prompt"])
+        self.assertIn("television audio, radio broadcasts", payload["prompt"])
+        self.assertIn("advertising, song lyrics", payload["prompt"])
+        self.assertIn("(BACKGROUND)", payload["prompt"])
+        self.assertIn("Do not modify timestamps or speaker labels", payload["prompt"])
+        self.assertIn(srt_text, payload["prompt"])
 
     def test_check_ollama_reports_each_failure(self):
         cases = (
-            (Mock(stdout="NAME ID\nqwen3:latest abc\n"), True, "ready"),
-            (Mock(stdout="NAME ID\nllama3:latest abc\n"), False, "qwen3 model is not installed"),
-            (FileNotFoundError(), False, "not found on PATH"),
-            (subprocess.TimeoutExpired("ollama", 15), False, "did not respond"),
-            (subprocess.CalledProcessError(1, "ollama", stderr="connection refused"), False,
-             "server is not running (connection refused)"),
+            ((True, "Ollama and qwen3:8b are ready"), True, "ready"),
+            ((False, "the qwen3:8b model is not installed"), False, "qwen3:8b"),
+            ((False, "runtime is not installed"), False, "not installed"),
         )
         for outcome, ready, message in cases:
             with self.subTest(message=message):
-                kwargs = ({"side_effect": outcome} if isinstance(outcome, BaseException)
-                          else {"return_value": outcome})
-                with patch("reelsubs_core.subprocess.run", **kwargs):
+                with patch(
+                    "reelsubs_core.ollama_runtime.check_runtime",
+                    return_value=outcome,
+                ):
                     ok, status = check_ollama()
                 self.assertEqual(ok, ready)
                 self.assertIn(message, status)
 
     def test_translate_with_ollama_uses_translation_prompt(self):
         srt_text = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n"
-        result = Mock(stdout=srt_text)
+        response = io.BytesIO(json.dumps({"response": srt_text}).encode())
 
-        with patch("reelsubs_core.subprocess.run", return_value=result) as run:
+        with (
+            patch("reelsubs_core.ollama_runtime.OllamaServer"),
+            patch(
+                "reelsubs_core.ollama_runtime.base_url",
+                return_value="http://127.0.0.1:11435",
+            ),
+            patch(
+                "reelsubs_core.urllib.request.urlopen", return_value=response
+            ) as urlopen,
+        ):
             translate_with_ollama(srt_text, "Spanish")
 
-        args, kwargs = run.call_args
-        self.assertEqual(args[0], ["ollama", "run", "qwen3", "--think=false"])
-        self.assertIn("Translate the text of this Spanish subtitle file", kwargs["input"])
-        self.assertIn("Preserve the tense", kwargs["input"])
-        self.assertIn("Preserve every (BACKGROUND) tag exactly", kwargs["input"])
-        self.assertIn("Preserve all timestamps exactly", kwargs["input"])
-        self.assertIn("Preserve all speaker labels", kwargs["input"])
-        self.assertIn(srt_text, kwargs["input"])
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertIn("Translate the text of this Spanish subtitle file", payload["prompt"])
+        self.assertIn("Preserve the tense", payload["prompt"])
+        self.assertIn("Preserve every (BACKGROUND) tag exactly", payload["prompt"])
+        self.assertIn("Preserve all timestamps exactly", payload["prompt"])
+        self.assertIn("Preserve all speaker labels", payload["prompt"])
+        self.assertIn(srt_text, payload["prompt"])
 
     def test_structure_matches_requires_same_numbers_timestamps_and_speakers(self):
         source = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola\n"
@@ -391,6 +529,21 @@ class SubtitleHelpersTests(unittest.TestCase):
         for new, expected in cases:
             with self.subTest(new=new):
                 self.assertEqual(structure_matches(source, new), expected)
+
+    def test_structure_matches_can_ignore_bracketed_text_as_labels(self):
+        source = (
+            "1\n00:00:01,000 --> 00:00:02,000\n[Général] Bonjour.\n"
+        )
+        translated = (
+            "1\n00:00:01,000 --> 00:00:02,000\n[General] Hello.\n"
+        )
+
+        self.assertFalse(structure_matches(source, translated))
+        self.assertTrue(
+            structure_matches(
+                source, translated, speaker_labels=False
+            )
+        )
 
 
     def test_subtitle_output_paths_use_media_folder_by_default(self):
@@ -532,6 +685,16 @@ class SubtitleHelpersTests(unittest.TestCase):
 
             self.assertEqual(load_saved_token(token_path), "")
 
+    def test_save_token_uses_owner_only_permissions(self):
+        with TemporaryDirectory() as directory:
+            token_path = Path(directory) / "config" / "huggingface_token"
+            save_token("  hf_example_token  ", token_path)
+
+            self.assertEqual(token_path.read_text(encoding="utf-8"), "hf_example_token\n")
+            self.assertEqual(token_path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaisesRegex(ValueError, "non-empty"):
+                save_token("  ", token_path)
+
     def test_model_access_acceptance_is_saved_and_cleared(self):
         with TemporaryDirectory() as directory:
             acceptance_path = Path(directory) / "config" / "model_access_accepted"
@@ -542,6 +705,17 @@ class SubtitleHelpersTests(unittest.TestCase):
             self.assertEqual(acceptance_path.stat().st_mode & 0o777, 0o600)
             save_model_access_acceptance(False, acceptance_path)
             self.assertFalse(is_model_access_accepted(acceptance_path))
+
+    def test_setup_wizard_dismissal_is_saved_and_cleared(self):
+        with TemporaryDirectory() as directory:
+            status_path = Path(directory) / "config" / "setup_wizard_dismissed"
+
+            self.assertFalse(setup_wizard_dismissed(status_path))
+            save_setup_wizard_dismissed(True, status_path)
+            self.assertTrue(setup_wizard_dismissed(status_path))
+            self.assertEqual(status_path.stat().st_mode & 0o777, 0o600)
+            save_setup_wizard_dismissed(False, status_path)
+            self.assertFalse(setup_wizard_dismissed(status_path))
 
     def test_import_reference_entry_saves_only_matching_srt_and_wav(self):
         with TemporaryDirectory() as directory:
@@ -606,6 +780,38 @@ class SubtitleHelpersTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "WAV is only"):
                 import_reference_entry(source, english, audio, "Too long", root / "library")
+
+    def test_import_reference_entry_can_accept_unlabeled_bracketed_text(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.srt"
+            source.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[Général] Bonjour.\n",
+                encoding="utf-8",
+            )
+            english = root / "english.srt"
+            english.write_text(
+                "1\n00:00:01,000 --> 00:00:02,000\n[General] Hello.\n",
+                encoding="utf-8",
+            )
+            audio = root / "audio.wav"
+            with wave.open(str(audio), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(16000)
+                output.writeframes(b"\0\0" * 32000)
+
+            destination = import_reference_entry(
+                source,
+                english,
+                audio,
+                "Unlabeled English",
+                root / "library",
+                speaker_labels=False,
+            )
+
+            self.assertTrue((destination / "source.srt").is_file())
+            self.assertTrue((destination / "english.srt").is_file())
 
     def test_pyannote_missing_model_error_explains_required_access(self):
         error = AttributeError("'NoneType' object has no attribute 'eval'")
@@ -689,7 +895,11 @@ class InterfaceTests(unittest.TestCase):
         for label in ("Whisper model", "Translate to English", "Proofread with Ollama",
                       "Standard pipeline (WhisperX large-v3)"):
             self.assertNotIn(label, texts)
-        self.assertIn("WhisperX large-v3 transcription and English subtitles.", texts)
+        self.assertIn(
+            "WhisperX large-v3 transcription; output mode controls translation "
+            "and speaker labels.",
+            texts,
+        )
         self.assertIn("Human-verified reference SRT library", texts)
 
     def test_processing_profile_control_has_expected_values(self):
@@ -698,6 +908,16 @@ class InterfaceTests(unittest.TestCase):
             tuple(self.app.profile_combo.itemText(index)
                   for index in range(self.app.profile_combo.count())),
             ("quality", "balanced", "fast"),
+        )
+
+    def test_processing_mode_control_has_expected_values(self):
+        self.assertEqual(self.app.mode_combo.currentText(), "full")
+        self.assertEqual(
+            tuple(
+                self.app.mode_combo.itemText(index)
+                for index in range(self.app.mode_combo.count())
+            ),
+            ("full", "english", "source"),
         )
 
     def test_dark_mode_toggle_updates_theme_and_native_controls(self):

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import queue
 import shutil
 import subprocess
 import threading
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Callable
 
 import reelsubs_core
+from setup_wizard import SetupWizardDialog
 from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QDesktopServices,
@@ -175,7 +178,7 @@ class ReelSubsApp(QMainWindow):
         self.model_access_value = reelsubs_core.is_model_access_accepted()
         self.drag_and_drop_enabled = True
         self.setWindowTitle("ReelSubs")
-        self.setWindowIcon(QIcon(str(Path(__file__).parent / "icons" / "reelsubs.png")))
+        self.setWindowIcon(QIcon(str(application_icon_path())))
         self.icon = self.windowIcon()
         self.setMinimumSize(1000, 700)
         self.resize(1210, 728)
@@ -189,6 +192,14 @@ class ReelSubsApp(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drain_events)
         self.timer.start(100)
+        if (
+            (
+                os.environ.get("REELSUB_SETUP_WIZARD") == "1"
+                or getattr(sys, "frozen", False)
+            )
+            and not reelsubs_core.setup_wizard_dismissed()
+        ):
+            QTimer.singleShot(0, self._show_setup_wizard)
 
     def _enable_external_file_drops(self) -> None:
         targets = [self, *self.findChildren(QWidget)]
@@ -373,6 +384,20 @@ class ReelSubsApp(QMainWindow):
     def _configure_theme(self) -> None:
         self.setStyleSheet(self._stylesheet())
 
+    def _show_setup_wizard(self) -> None:
+        dialog = SetupWizardDialog(
+            self.token.text(),
+            reelsubs_core.is_model_access_accepted(),
+            self,
+        )
+        dialog.exec()
+        self.token.setText(dialog.token_value)
+        self.model_access_accepted.blockSignals(True)
+        self.model_access_accepted.setChecked(
+            reelsubs_core.is_model_access_accepted()
+        )
+        self.model_access_accepted.blockSignals(False)
+
     @staticmethod
     def _label(
         text: str,
@@ -511,6 +536,23 @@ class ReelSubsApp(QMainWindow):
             "Enable 2-worker parallel queue mode (experimental)"
         )
         settings_layout.addWidget(self.parallel_queue_mode, 4, 0, 1, 2)
+        settings_layout.addWidget(QLabel("Output mode"), 5, 0)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(("full", "english", "source"))
+        self.mode_combo.setCurrentText("full")
+        self.mode_combo.currentTextChanged.connect(self._refresh_mode_requirements)
+        settings_layout.addWidget(self.mode_combo, 5, 1)
+        settings_layout.addWidget(
+            self._label(
+                "Full: speaker-labeled English. English: no speakers. "
+                "Source: detected language, no speakers or Qwen.",
+                object_name="hint",
+            ),
+            6,
+            0,
+            1,
+            2,
+        )
 
         settings_layout.addWidget(QLabel("Hugging Face token"), 2, 2)
         self.token = QLineEdit(self.token_value)
@@ -541,13 +583,17 @@ class ReelSubsApp(QMainWindow):
         )
         self.model_access_accepted.setChecked(self.model_access_value)
         self.model_access_accepted.toggled.connect(self._save_model_access_acceptance)
-        settings_layout.addWidget(self.model_access_accepted, 5, 0, 1, 2)
+        self.model_access_accepted_label_row = 7
+        settings_layout.addWidget(
+            self.model_access_accepted, self.model_access_accepted_label_row, 0, 1, 2
+        )
         settings_layout.addWidget(
             self._label(
-                "WhisperX large-v3 transcription and English subtitles.",
+                "WhisperX large-v3 transcription; output mode controls translation "
+                "and speaker labels.",
                 object_name="hint",
             ),
-            6,
+            8,
             0,
             1,
             4,
@@ -555,6 +601,7 @@ class ReelSubsApp(QMainWindow):
         settings_layout.setColumnStretch(1, 1)
         settings_layout.setColumnStretch(3, 1)
         layout.addWidget(settings)
+        self._refresh_mode_requirements()
 
         activity = self._card()
         activity_layout = QVBoxLayout(activity)
@@ -575,9 +622,12 @@ class ReelSubsApp(QMainWindow):
         self.start_button.clicked.connect(lambda _checked=False: self._start())
         self.folder_button = QPushButton("Process MP4 folder…")
         self.folder_button.clicked.connect(self._choose_folder)
+        self.setup_button = QPushButton("Setup / model downloads…")
+        self.setup_button.clicked.connect(self._show_setup_wizard)
         footer.addWidget(self.progress, 1)
         footer.addWidget(self.start_button)
         footer.addWidget(self.folder_button)
+        footer.addWidget(self.setup_button)
         self.dark_mode_toggle = QCheckBox("Electric mode")
         footer.addWidget(self.dark_mode_toggle)
         self.dark_mode_toggle.toggled.connect(self._toggle_dark_mode)
@@ -588,6 +638,11 @@ class ReelSubsApp(QMainWindow):
 
         self.colors = reelsubs_core.DARK_COLORS if enabled else reelsubs_core.LIGHT_COLORS
         self._configure_theme()
+
+    def _refresh_mode_requirements(self) -> None:
+        full_mode = self.mode_combo.currentText().strip().lower() == "full"
+        self.token.setEnabled(full_mode)
+        self.model_access_accepted.setEnabled(full_mode)
 
     def _choose_input(self) -> None:
         self._add_media_paths(self._choose_media_files())
@@ -763,7 +818,7 @@ class ReelSubsApp(QMainWindow):
     ) -> bool:
 
         dialog = QDialog(self)
-        dialog.setWindowTitle("Verify translations before approval")
+        dialog.setWindowTitle("Verify subtitles before approval")
         dialog.resize(1100, 700)
         dialog.setMinimumSize(800, 500)
         dialog.setModal(True)
@@ -816,7 +871,7 @@ class ReelSubsApp(QMainWindow):
         actions = QHBoxLayout()
         reload_button = QPushButton("Reload previews")
         reload_button.clicked.connect(refresh_previews)
-        verify_button = QPushButton("Translation verified — continue")
+        verify_button = QPushButton("Subtitles verified — continue")
         verify_button.setObjectName("accent")
         discard_button = QPushButton("Discard")
 
@@ -843,8 +898,8 @@ class ReelSubsApp(QMainWindow):
             response = QMessageBox.question(
                 dialog,
                 "Approve verified subtitles?",
-                "Have you verified the translation and edits in both files, "
-                "and do you approve final.srt for saving?",
+                "Have you verified the content and edits in both files, "
+                "and do you approve the final SRT for saving?",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
@@ -870,9 +925,14 @@ class ReelSubsApp(QMainWindow):
                 f"The review file no longer exists:\n{path}",
             )
             return
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            self._write_log(f"Opened {path.name} in the system text editor.")
+            return
         try:
             if not shutil.which("xdg-open"):
-                raise FileNotFoundError("No system text editor launcher was found.")
+                raise FileNotFoundError(
+                    "No system file association was found for SRT files."
+                )
             subprocess.Popen(["xdg-open", str(path)])
             self._write_log(f"Opened {path.name} in the system text editor.")
         except OSError as error:
@@ -892,14 +952,17 @@ class ReelSubsApp(QMainWindow):
                 )
                 return
 
-            update_library = QMessageBox.question(
-                self,
-                "Update reference library?",
-                "Add the verified source-language SRT, English SRT, and matching "
-                "WAV to the reference library?",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            ) == QMessageBox.Yes
+            update_library = (
+                request.get("processing_mode", "full") != "source"
+                and QMessageBox.question(
+                    self,
+                    "Update reference library?",
+                    "Add the verified source-language SRT, English SRT, and matching "
+                    "WAV to the reference library?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                ) == QMessageBox.Yes
+            )
             if not update_library:
                 self._write_log(
                     f"Approved subtitles without updating library: {output}"
@@ -918,6 +981,7 @@ class ReelSubsApp(QMainWindow):
                 Path(request["audio_wav"]),
                 label,
                 library,
+                speaker_labels=request.get("processing_mode", "full") == "full",
             )
             request["library_added"] = True
             self._refresh_reference_library_count()
@@ -952,6 +1016,7 @@ class ReelSubsApp(QMainWindow):
         ]
         token = self.token.text().strip()
         profile = self.profile_combo.currentText().strip().lower()
+        mode = self.mode_combo.currentText().strip().lower()
         if not videos:
             QMessageBox.critical(self, "Add media", "Add at least one media file.")
             return
@@ -968,7 +1033,7 @@ class ReelSubsApp(QMainWindow):
         except ValueError as error:
             QMessageBox.critical(self, "Duplicate subtitle filenames", str(error))
             return
-        if not self.model_access_accepted.isChecked():
+        if mode == "full" and not self.model_access_accepted.isChecked():
             QMessageBox.critical(
                 self,
                 "Model conditions not confirmed",
@@ -976,31 +1041,29 @@ class ReelSubsApp(QMainWindow):
                 "confirmation box in ReelSubs.",
             )
             return
-        if not token:
+        if mode == "full" and not token:
             QMessageBox.critical(
                 self,
                 "Hugging Face token required",
                 "Enter a Hugging Face token with access to the diarization model.",
             )
             return
-        if shutil.which("ffmpeg") is None:
-            QMessageBox.critical(
-                self,
-                "FFmpeg not found",
-                "Install FFmpeg and make sure the ffmpeg command is on PATH.",
-            )
+        import standard_pipeline
+
+        try:
+            standard_pipeline.ffmpeg_executable()
+        except RuntimeError as error:
+            QMessageBox.critical(self, "FFmpeg not found", str(error))
             return
 
         self.start_button.setEnabled(False)
         self.folder_button.setEnabled(False)
         self.progress.setRange(0, 0)
         self._write_log(f"Starting processing for {len(videos)} media file(s)…")
-        import standard_pipeline
-
         workers = 2 if self.parallel_queue_mode.isChecked() else 1
         threading.Thread(
             target=standard_pipeline.process_batch,
-            args=(self, list(zip(videos, outputs)), token, profile, workers),
+            args=(self, list(zip(videos, outputs)), token, profile, workers, mode),
             daemon=True,
         ).start()
 
@@ -1030,7 +1093,22 @@ class ReelSubsApp(QMainWindow):
 
 
 def main() -> None:
-    import sys
+    if len(sys.argv) >= 3 and sys.argv[1] == "--reelsubs-worker":
+        worker, *worker_arguments = sys.argv[2:]
+        sys.argv = [worker, *worker_arguments]
+        if worker == "whisperx":
+            from whisperx.__main__ import cli
+
+            cli()
+            return
+        if worker == "demucs":
+            import torch
+            from demucs.separate import main as demucs_main
+
+            torch.backends.nnpack.set_flags(False)
+            demucs_main()
+            return
+        raise RuntimeError(f"Unknown ReelSubs worker: {worker}")
 
     qt_app = QApplication.instance() or QApplication(sys.argv)
     qt_app.setApplicationName("ReelSubs")
@@ -1038,6 +1116,15 @@ def main() -> None:
     window.show()
     return_code = qt_app.exec()
     raise SystemExit(return_code)
+
+
+def application_icon_path() -> Path:
+    appdir = os.environ.get("APPDIR")
+    if appdir:
+        bundled_icon = Path(appdir) / "icons" / "reelsubs.png"
+        if bundled_icon.is_file():
+            return bundled_icon
+    return Path(__file__).parent / "icons" / "reelsubs.png"
 
 
 if __name__ == "__main__":

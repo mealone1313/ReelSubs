@@ -20,6 +20,10 @@ preflight() {
         fail "Missing requirements file: $USB_DIR/requirements.txt"
     [[ -f "$USB_DIR/requirements-whisperx.txt" ]] ||
         fail "Missing requirements file: $USB_DIR/requirements-whisperx.txt"
+    [[ -f "$USB_DIR/setup_wizard.py" ]] ||
+        fail "Missing setup wizard: $USB_DIR/setup_wizard.py"
+    [[ -f "$USB_DIR/ollama_runtime.py" ]] ||
+        fail "Missing Ollama runtime manager: $USB_DIR/ollama_runtime.py"
 }
 
 if [[ "${1:-}" == "--preflight" ]]; then
@@ -41,8 +45,9 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
     "$PYTHON" -m venv "$VENV_DIR"
     "$VENV_DIR/bin/python" -m pip install --upgrade pip setuptools wheel
     "$VENV_DIR/bin/python" -m pip install torch torchaudio
-    "$VENV_DIR/bin/python" -m pip install -r "$USB_DIR/requirements.txt"
 fi
+"$VENV_DIR/bin/python" -m pip install -r "$USB_DIR/requirements.txt"
+"$VENV_DIR/bin/python" -m pip check
 
 if [[ ! -x "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/whisperx" ]]; then
     "$PYTHON" -m venv "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}"

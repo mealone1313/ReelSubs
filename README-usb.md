@@ -3,7 +3,7 @@
 This folder keeps the ReelSubs app, a per-Linux-system Python environment,
 model downloads, Hugging Face settings, and temporary audio files on the USB
 drive. It is designed for compatible Linux computers; it is not a standalone
-app for Windows or macOS.
+app for Windows or macOS. Use the platform ZIP release for those systems.
 
 ## First use
 
@@ -12,11 +12,20 @@ app for Windows or macOS.
 2. On a Fedora or other Linux computer, ensure Python 3 and FFmpeg are
    installed. The setup script reports missing system prerequisites.
 3. Connect to the internet, then run `./launch-usb.sh` from a terminal in this
-   folder. The first launch installs Python packages into this folder and
-   downloads model weights on first use.
+   folder. The first launch installs Python packages into this folder and opens
+   the setup wizard to check prerequisites and guide model downloads.
 4. Accept the required pyannote model conditions on Hugging Face, then enter a
    Hugging Face token in ReelSubs. The acceptance record and token are stored
    under `data/config` on this drive.
+   This is required only for full output mode. Source transcript mode requires
+   neither pyannote access nor the managed Qwen3 runtime.
+
+The wizard resumes interrupted downloads from the on-drive caches. Retry the
+download if the network disconnects instead of recreating the USB environment.
+After setup, standard processing uses the cached models. A WhisperX
+word-alignment model may still be fetched the first time a new source language
+is encountered, so process one short online sample for each language that will
+be used offline.
 
 The Python environment is kept on the USB drive per Linux architecture and
 Python version. Run `./launch-usb.sh` on each compatible system; setup may need
@@ -42,13 +51,17 @@ the verification dialog can open `source.srt` and `final.srt` in the system
 text editor. The files are reloaded and validated before ReelSubs
 asks whether the verified final SRT should be saved.
 
-FFmpeg, Python, graphics drivers, and Ollama/qwen3 are
-computer-level dependencies and are not bundled. The pipeline runs Demucs and
+For this Linux USB mode, FFmpeg, Python, and graphics drivers are
+computer-level dependencies. The
+setup wizard downloads a pinned Ollama runtime and Qwen3 into the drive's
+managed cache, so no system Ollama installation is required. The pipeline runs Demucs and
 WhisperX on CPU; speaker diarization uses its own device configuration.
-All media use the same pipeline, which runs WhisperX large-v3 after strong noise
+All media use the same transcription pipeline, which runs WhisperX large-v3 after strong noise
 reduction and Demucs; source-language word alignment does not align English
-words. Non-English speech is translated to English, and Qwen3 polishes the
-English subtitles. The system text editor is used for manual final review. Translation, speaker
+words. Full output mode adds speaker labels and translates to English. English
+output mode translates without speaker labels. Source output mode keeps the
+detected language and needs no Qwen3 or pyannote access. The system text editor
+is used for manual final review. Translation, speaker
 labels and timing require human verification. Intermediate files are written
 to a temporary scratch directory and deleted after processing. The approved
 final SRT is the only processing file retained beside the source media.
@@ -61,7 +74,7 @@ or remove `data/config/huggingface_token` when finished. Do not use a shared
 computer if you cannot protect the token.
 
 The USB must have several gigabytes free for dependencies and model weights.
-Large media files and optional Ollama models can require substantially more.
+Large media files and the managed Qwen3 model can require substantially more.
 
 Review `RESPONSIBLE_AI.md` before distributing the application or publishing
 model-generated subtitles. AI output can be inaccurate or biased, and users

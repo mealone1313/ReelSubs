@@ -13,6 +13,9 @@ pyannote diarization and Qwen3 translation and cleanup.
 - Transcribe speech with WhisperX large-v3 and produce English subtitles.
 - Add speaker labels using pyannote diarization.
 - Translate non-English speech and polish English subtitles with Ollama and pinned `qwen3:8b`.
+- Optionally create a detected-language transcript without speaker labels,
+  translation, pyannote access, or Qwen3.
+- Optionally create English subtitles without speaker labels or pyannote access.
 - Require human approval of each generated SRT before treating it as final.
 - Choose processing profiles (`quality`, `balanced`, `fast`) to balance speed and output quality.
 - Use a theater-inspired dark interface with charcoal surfaces, red controls,
@@ -25,23 +28,88 @@ pyannote diarization and Qwen3 translation and cleanup.
 
 ## Requirements
 
-- Fedora or another `dnf`-based Linux distribution.
+- Windows and macOS desktop archives are distributed separately; the
+  requirements below describe installing from source on Linux.
+- Fedora or another `dnf`-based Linux distribution for the source installer.
 - Internet access for installing packages and downloading model weights.
 - Several gigabytes of free disk space for Python packages and model weights.
 - Python dependencies are installed in an isolated virtual environment, with
   PySide6 for the desktop interface and pyannote.audio 3.x for the supported
   pipeline API.
 - PyAV is constrained below version 19 for compatibility with Faster-Whisper.
-- A Hugging Face account and access to both
+- Full mode requires a Hugging Face account and access to both
   [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
   and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0).
-- The processing pipeline requires FFmpeg/ffprobe, Demucs, WhisperX 3.8.6,
-  the Ollama command on PATH, and a running Ollama service with Qwen3. The installer uses a separate
-  WhisperX environment; its executable can also be supplied through the
-  `REELSUB_WHISPERX` environment variable. Model downloads require substantial space.
-  The system text editor is used for manual review.
+- Every mode requires FFmpeg, Demucs, and WhisperX 3.4.2. English and
+  full modes also require Qwen3. The setup wizard installs and manages a
+  pinned Ollama runtime; an existing Ollama service is optional. The installer uses a separate WhisperX
+  environment; its executable can also be supplied through the
+  `REELSUB_WHISPERX` environment variable. Model downloads require substantial
+  space. The system text editor is used for manual review.
 
 ## Download and install
+
+### Linux AppImage
+
+The x86-64 AppImage bundles ReelSubs, its Python dependencies, FFmpeg, and
+WhisperX. Download the `.AppImage` from a GitHub release, make
+it executable, and launch it:
+
+```bash
+chmod +x ReelSubs-x86_64.AppImage
+./ReelSubs-x86_64.AppImage
+```
+
+To download the latest released AppImage directly onto a USB drive:
+
+```bash
+./download-appimage-to-usb.sh
+```
+
+The script downloads to a temporary `.part` file, verifies the release's
+published SHA-256 when available, and only then places the executable
+AppImage on the drive. It requires `curl`, `python3`, an internet connection,
+and a writable USB mount that permits executable files.
+
+On first launch, the setup wizard checks the computer and guides you through
+the gated Hugging Face model access and model downloads. ReelSubs downloads a
+pinned Ollama runtime into the per-user cache, starts it only while needed, and
+stores Qwen3 in the same ReelSubs-managed cache. These downloads need
+internet access and at least 25 GiB of recommended cache space. The checks
+report missing runtime commands, available memory, cache space, and whether
+the WhisperX, pyannote, Demucs, and Qwen3 models are already cached. Download
+failures can be retried without re-entering the setup state; completed files
+are reused. A separately installed Ollama service remains supported as an
+optional backend, but it is no longer required. Hugging Face tokens are only
+saved locally if you opt in; the wizard can also use a token already
+configured for ReelSubs or Hugging Face.
+
+After the wizard reports that every model is ready, normal WhisperX, pyannote,
+Demucs, and Qwen3 processing uses the local caches. WhisperX may still download
+a language-specific word-alignment model the first time a new language is
+processed. To prepare a specific language for offline use, process a short
+sample while connected once, then confirm the language is available before
+disconnecting.
+
+The AppImage build runs from the **AppImage** GitHub Actions workflow. The
+workflow attaches it to a release when GitHub's per-file size limit allows;
+otherwise it remains available as a workflow artifact for 14 days.
+
+### Windows and macOS
+
+The **Desktop builds** workflow produces ZIP archives for Windows x86-64 and
+macOS x86-64. Each package includes ReelSubs, Python dependencies, WhisperX,
+and a platform-specific FFmpeg binary. On first launch, the setup wizard
+downloads the matching Ollama runtime and models.
+
+Download the archive for your platform from a release, extract it, and run the
+`ReelSubs` executable. The builds are currently unsigned, so Windows SmartScreen
+or macOS Gatekeeper may ask you to confirm that you trust the release. Only
+run builds obtained from the project's GitHub releases.
+
+macOS Apple Silicon users can run the managed Ollama ARM64 runtime, but the
+desktop application archive is initially built for Intel macOS. Apple Silicon
+application packaging will be added as a separate signed build target.
 
 For a USB-oriented setup on compatible Linux computers, see
 [README-usb.md](README-usb.md). Run `./make-usb-bundle.sh`
@@ -96,20 +164,30 @@ app.
 
 ## First use
 
-1. Sign in to Hugging Face and accept the model access conditions on both the
+1. For full mode, sign in to Hugging Face and accept the model access conditions on both the
    [pyannote/speaker-diarization-3.1 page](https://huggingface.co/pyannote/speaker-diarization-3.1)
    and the
    [pyannote/segmentation-3.0 page](https://huggingface.co/pyannote/segmentation-3.0).
    The installer cannot accept them for you; it only records your confirmation.
-2. Create a Hugging Face access token for the account that has model access.
-3. Open ReelSubs, add or drag in media files, and use the saved token or enter
-   one.
+2. For full mode, create a Hugging Face access token for the account that has
+   model access.
+3. Open ReelSubs, choose an output mode, add or drag in media files, and enter
+   the token only when using full mode.
 
-All media use the same WhisperX large-v3 pipeline. Non-English source cues are
-translated to English; English source cues skip translation. ReelSubs pins
+All media use the same WhisperX large-v3 transcription pipeline. Non-English
+source cues are translated to English in the English and full modes; English
+source cues skip translation. ReelSubs pins
 `qwen3:8b` for both translation and polish stages. The legacy pipeline and its model, translation,
-and optional proofreading controls are no longer available. Ollama/Qwen3 is
-required, not optional; there is no fallback to the legacy pipeline.
+and optional proofreading controls are no longer available. Qwen3 is required,
+but its Ollama-compatible runtime can be managed by ReelSubs or supplied
+externally. Source mode does not require Qwen3 or pyannote. There is no fallback
+to the legacy pipeline.
+
+Use the **Output mode** selector to control dependencies and output:
+
+- `full`: speaker-labeled English subtitles; requires Hugging Face/pyannote and Qwen3.
+- `english`: English subtitles without speaker labels; requires Qwen3, but not Hugging Face/pyannote.
+- `source`: detected-language transcription without speaker labels, translation, Hugging Face/pyannote, or Qwen3.
 
 Use the **Processing profile** selector to control runtime behavior:
 
@@ -173,11 +251,12 @@ and are discarded.
 
 ## Processing pipeline
 
-For each file ReelSubs extracts a 44.1 kHz stereo WAV, applies strong FFmpeg
+For each file in every mode, ReelSubs extracts a 44.1 kHz stereo WAV, applies strong FFmpeg
 `afftdn` noise reduction, and separates all four Demucs `htdemucs` stems.
 WhisperX large-v3 detects the source language, transcribes and aligns source
-words. ReelSubs runs pyannote on the vocal stem, maps speakers by overlap,
-translates each source cue with context using `qwen3:8b`, then asks
+words. Full mode runs pyannote on the vocal stem and maps speakers by overlap.
+English mode omits this stage. English and full modes translate each source
+cue with context using `qwen3:8b`, then ask
 `qwen3:8b` to polish the English text. It rejects changed cue numbers,
 timestamps,
 speaker labels, missing entries, malformed timestamps or overlapping cues.
@@ -188,6 +267,7 @@ after success or failure. The final approved SRT is retained outside the
 scratch directory. Reference-library copies are retained only when the user
 explicitly approves that choice. Existing subtitle files are not overwritten.
 
+Source mode preserves the detected language and writes unlabeled speaker-free text.
 WhisperX word timestamps apply to **source-language words**, not English
 translation. English cues use source segment boundaries. Detection is based on
 the first 30 seconds; low-confidence language detection is flagged for review.

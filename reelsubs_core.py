@@ -8,10 +8,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import json
+import urllib.request
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+import ollama_runtime
 
 SRT_TIMESTAMP_PATTERN = re.compile(
     r"^\d{2}:\d{2}:\d{2},\d{3}\s-->\s\d{2}:\d{2}:\d{2},\d{3}$"
@@ -20,6 +24,7 @@ MEDIA_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v",
     ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
 }
+OLLAMA_MODEL = ollama_runtime.OLLAMA_MODEL
 
 LIGHT_COLORS = {
     "background": "#0D0F12",
@@ -103,6 +108,21 @@ def build_srt(
     return "\n".join(entries)
 
 
+def build_transcript_srt(segments: list[dict[str, Any]]) -> str:
+    """Build a source-language SRT without speaker annotations."""
+    entries = []
+    for segment in segments:
+        start = float(segment["start"])
+        end = float(segment["end"])
+        text = str(segment["text"]).strip()
+        entries.append(
+            f"{len(entries) + 1}\n"
+            f"{format_srt_time(start)} --> {format_srt_time(end)}\n"
+            f"{text}\n"
+        )
+    return "\n".join(entries)
+
+
 def validate_srt(text: str) -> tuple[bool, str]:
     text = text.lstrip("\ufeff").strip()
     if not text:
@@ -140,37 +160,31 @@ def language_name(code: str) -> str:
 
 
 def run_ollama(prompt: str) -> str:
-    result = subprocess.run(
-        ["ollama", "run", "qwen3", "--think=false"],
-        input=prompt,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    return result.stdout.strip()
+    with ollama_runtime.OllamaServer():
+        request = urllib.request.Request(
+            f"{ollama_runtime.base_url()}/api/generate",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps(
+                {
+                    "model": OLLAMA_MODEL,
+                    "prompt": prompt,
+                    "stream": False,
+                    "think": False,
+                }
+            ).encode(),
+        )
+        with urllib.request.urlopen(request, timeout=1800) as response:
+            result = json.load(response)
+    output = result.get("response") if isinstance(result, dict) else None
+    if not isinstance(output, str):
+        raise RuntimeError("Ollama returned an invalid text response.")
+    return output.strip()
 
 
 def check_ollama() -> tuple[bool, str]:
-    """Report whether the Ollama command, its server and the qwen3 model are usable."""
-    try:
-        result = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=15,
-        )
-    except FileNotFoundError:
-        return False, "the ollama command was not found on PATH"
-    except subprocess.TimeoutExpired:
-        return False, "the Ollama server did not respond"
-    except subprocess.CalledProcessError as error:
-        details = (error.stderr or "").strip() or str(error)
-        return False, f"the Ollama server is not running ({details})"
-    if not re.search(r"^qwen3(:|\s)", result.stdout, re.MULTILINE):
-        return False, "the qwen3 model is not installed (run: ollama pull qwen3)"
-    return True, "Ollama and qwen3 are ready"
+    """Report whether the configured Ollama-compatible runtime is usable."""
+    return ollama_runtime.check_runtime()
 
 
 def proofread_with_ollama(srt_text: str, language: str = "English") -> str:
@@ -238,7 +252,9 @@ SRT FILE:
     return run_ollama(prompt)
 
 
-def structure_matches(source_srt: str, new_srt: str) -> bool:
+def structure_matches(
+    source_srt: str, new_srt: str, *, speaker_labels: bool = True
+) -> bool:
     """Check that numbers, timestamps and speaker labels survived editing."""
 
     def skeleton(text: str) -> list[tuple[str, str, str]]:
@@ -247,7 +263,7 @@ def structure_matches(source_srt: str, new_srt: str) -> bool:
             lines = [line.strip() for line in block.splitlines() if line.strip()]
             if len(lines) < 3:
                 return []
-            label = re.match(r"\[[^\]]+\]", lines[2])
+            label = re.match(r"\[[^\]]+\]", lines[2]) if speaker_labels else None
             entries.append((lines[0], lines[1], label.group(0) if label else ""))
         return entries
 
@@ -306,6 +322,16 @@ def load_saved_token(token_path: Path | None = None) -> str:
     return ""
 
 
+def save_token(token: str, token_path: Path | None = None) -> None:
+    if token_path is None:
+        token_path = config_directory() / "huggingface_token"
+    if not token.strip():
+        raise ValueError("A non-empty Hugging Face token is required.")
+    token_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token_path.write_text(token.strip() + "\n", encoding="utf-8")
+    token_path.chmod(0o600)
+
+
 def is_model_access_accepted(
     acceptance_path: Path | None = None,
 ) -> bool:
@@ -328,6 +354,30 @@ def save_model_access_acceptance(
         acceptance_path.chmod(0o600)
     elif acceptance_path.exists():
         acceptance_path.unlink()
+
+
+def setup_wizard_dismissed(
+    status_path: Path | None = None,
+) -> bool:
+    if status_path is None:
+        status_path = config_directory() / "setup_wizard_dismissed"
+    try:
+        return status_path.read_text(encoding="utf-8").strip() == "dismissed"
+    except FileNotFoundError:
+        return False
+
+
+def save_setup_wizard_dismissed(
+    dismissed: bool, status_path: Path | None = None
+) -> None:
+    if status_path is None:
+        status_path = config_directory() / "setup_wizard_dismissed"
+    if dismissed:
+        status_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        status_path.write_text("dismissed\n", encoding="utf-8")
+        status_path.chmod(0o600)
+    elif status_path.exists():
+        status_path.unlink()
 
 
 def reference_library_directory() -> Path:
@@ -389,6 +439,8 @@ def import_reference_entry(
     audio_wav: Path,
     label: str,
     library: Path | None = None,
+    *,
+    speaker_labels: bool = True,
 ) -> Path:
     files = (
         ("source SRT", source_srt, {".srt"}),
@@ -407,10 +459,13 @@ def import_reference_entry(
         valid, reason = validate_srt(text)
         if not valid:
             raise ValueError(f"The {description} is invalid: {reason}")
-    if not structure_matches(source_text, english_text):
+    if not structure_matches(
+        source_text, english_text, speaker_labels=speaker_labels
+    ):
         raise ValueError(
             "The source and English SRT files must have matching cue numbers, "
-            "timestamps, and speaker labels."
+            "timestamps"
+            + (", and speaker labels." if speaker_labels else ".")
         )
 
     audio_length = wav_duration(audio_wav)
