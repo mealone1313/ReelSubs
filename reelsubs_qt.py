@@ -177,7 +177,11 @@ class ReelSubsApp(QMainWindow):
         self.token_value = reelsubs_core.load_saved_token()
         self.model_access_value = reelsubs_core.is_model_access_accepted()
         self.drag_and_drop_enabled = True
-        self.setWindowTitle("ReelSubs")
+        qt_app = QApplication.instance()
+        if qt_app is not None:
+            qt_app.setApplicationName("ReelSubs")
+            qt_app.setApplicationVersion(reelsubs_core.__version__)
+        self.setWindowTitle(f"ReelSubs {reelsubs_core.__version__}")
         self.setWindowIcon(QIcon(str(application_icon_path())))
         self.icon = self.windowIcon()
         self.setMinimumSize(1000, 700)
@@ -185,7 +189,6 @@ class ReelSubsApp(QMainWindow):
         self.setAcceptDrops(True)
         self._build_ui()
         self._enable_external_file_drops()
-        qt_app = QApplication.instance()
         if qt_app is not None:
             qt_app.installEventFilter(self)
         self._refresh_reference_library_count()
@@ -1092,7 +1095,39 @@ class ReelSubsApp(QMainWindow):
             pass
 
 
+def _write_version_to_windows_console(version: str) -> bool:
+    import ctypes
+
+    if not ctypes.windll.kernel32.AttachConsole(-1):
+        return False
+    try:
+        with open("CONOUT$", "w", encoding="utf-8") as console:
+            console.write(f"{version}\n")
+        return True
+    except OSError:
+        return False
+
+
+def _show_version() -> None:
+    if (
+        sys.platform == "win32"
+        and getattr(sys, "frozen", False)
+        and _write_version_to_windows_console(reelsubs_core.__version__)
+    ):
+        return
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        qt_app = QApplication.instance() or QApplication([sys.argv[0]])
+        QMessageBox.information(
+            None, "ReelSubs version", reelsubs_core.__version__
+        )
+        return
+    print(reelsubs_core.__version__)
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--version"]:
+        _show_version()
+        return
     if len(sys.argv) >= 3 and sys.argv[1] == "--reelsubs-worker":
         worker, *worker_arguments = sys.argv[2:]
         sys.argv = [worker, *worker_arguments]
