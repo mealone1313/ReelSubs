@@ -98,7 +98,7 @@ otherwise it remains available as a workflow artifact for 14 days.
 ### Windows and macOS
 
 The **Desktop builds** workflow produces ZIP archives for Windows x86-64 and
-macOS x86-64. Each package includes ReelSubs, Python dependencies, WhisperX,
+macOS Apple Silicon (ARM64). Each package includes ReelSubs, Python dependencies, WhisperX,
 and a platform-specific FFmpeg binary. On first launch, the setup wizard
 downloads the matching Ollama runtime and models.
 
@@ -107,9 +107,9 @@ Download the archive for your platform from a release, extract it, and run the
 or macOS Gatekeeper may ask you to confirm that you trust the release. Only
 run builds obtained from the project's GitHub releases.
 
-macOS Apple Silicon users can run the managed Ollama ARM64 runtime, but the
-desktop application archive is initially built for Intel macOS. Apple Silicon
-application packaging will be added as a separate signed build target.
+Intel macOS is not currently distributed because the pinned WhisperX/PyTorch
+stack no longer publishes compatible Intel-macOS wheels. Apple Silicon Macs
+use the native ARM64 application archive and managed Ollama runtime.
 
 For a USB-oriented setup on compatible Linux computers, see
 [README-usb.md](README-usb.md). Run `./make-usb-bundle.sh`
