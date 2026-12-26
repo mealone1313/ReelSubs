@@ -17,9 +17,11 @@ jobs:
           - os: windows-latest
             platform: windows-x86_64
             torch_index: https://download.pytorch.org/whl/cpu
+            torch_version: "2.6.0"
           - os: macos-15-intel
             platform: macos-x86_64
             torch_index: ""
+            torch_version: "2.2.2"
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -32,12 +34,15 @@ jobs:
         shell: bash
         env:
           TORCH_INDEX: ${{ matrix.torch_index }}
+          TORCH_VERSION: ${{ matrix.torch_version }}
         run: |
           python -m pip install --upgrade pip setuptools wheel
           if [[ -n "$TORCH_INDEX" ]]; then
-            python -m pip install --index-url "$TORCH_INDEX" torch==2.6.0 torchaudio==2.6.0
+            python -m pip install --index-url "$TORCH_INDEX" \
+              "torch==$TORCH_VERSION" "torchaudio==$TORCH_VERSION"
           else
-            python -m pip install torch==2.6.0 torchaudio==2.6.0
+            python -m pip install \
+              "torch==$TORCH_VERSION" "torchaudio==$TORCH_VERSION"
           fi
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-whisperx.txt
