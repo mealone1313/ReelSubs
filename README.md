@@ -35,11 +35,12 @@ pyannote diarization and Qwen3 translation and cleanup.
 - A Hugging Face account and access to both
   [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
   and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0).
-- The processing pipeline requires FFmpeg/ffprobe, Demucs, WhisperX 3.4.2,
-  the Ollama command on PATH, and a running Ollama service with Qwen3. The installer uses a separate
-  WhisperX environment; its executable can also be supplied through the
-  `REELSUB_WHISPERX` environment variable. Model downloads require substantial space.
-  The system text editor is used for manual review.
+- The processing pipeline requires FFmpeg/ffprobe, Demucs, WhisperX 3.4.2, and
+  Qwen3. The setup wizard installs and manages a pinned Ollama runtime; an
+  existing Ollama service is optional. The installer uses a separate WhisperX
+  environment; its executable can also be supplied through the
+  `REELSUB_WHISPERX` environment variable. Model downloads require substantial
+  space. The system text editor is used for manual review.
 
 ## Download and install
 
@@ -66,11 +67,24 @@ AppImage on the drive. It requires `curl`, `python3`, an internet connection,
 and a writable USB mount that permits executable files.
 
 On first launch, the setup wizard checks the computer and guides you through
-the gated Hugging Face model access and model downloads. These downloads need
-internet access and several gigabytes of cache space. Ollama is not bundled:
-install and start Ollama separately before downloading the required Qwen3
-model. Hugging Face tokens are only saved locally if you opt in; the wizard
-can also use a token already configured for ReelSubs or Hugging Face.
+the gated Hugging Face model access and model downloads. ReelSubs downloads a
+pinned Ollama runtime into the per-user cache, starts it only while needed, and
+stores Qwen3 in the same ReelSubs-managed cache. These downloads need
+internet access and at least 25 GiB of recommended cache space. The checks
+report missing runtime commands, available memory, cache space, and whether
+the WhisperX, pyannote, Demucs, and Qwen3 models are already cached. Download
+failures can be retried without re-entering the setup state; completed files
+are reused. A separately installed Ollama service remains supported as an
+optional backend, but it is no longer required. Hugging Face tokens are only
+saved locally if you opt in; the wizard can also use a token already
+configured for ReelSubs or Hugging Face.
+
+After the wizard reports that every model is ready, normal WhisperX, pyannote,
+Demucs, and Qwen3 processing uses the local caches. WhisperX may still download
+a language-specific word-alignment model the first time a new language is
+processed. To prepare a specific language for offline use, process a short
+sample while connected once, then confirm the language is available before
+disconnecting.
 
 The AppImage build runs from the **AppImage** GitHub Actions workflow. The
 workflow attaches it to a release when GitHub's per-file size limit allows;
@@ -141,8 +155,9 @@ app.
 All media use the same WhisperX large-v3 pipeline. Non-English source cues are
 translated to English; English source cues skip translation. ReelSubs pins
 `qwen3:8b` for both translation and polish stages. The legacy pipeline and its model, translation,
-and optional proofreading controls are no longer available. Ollama/Qwen3 is
-required, not optional; there is no fallback to the legacy pipeline.
+and optional proofreading controls are no longer available. Qwen3 is required,
+but its Ollama-compatible runtime can be managed by ReelSubs or supplied
+externally. There is no fallback to the legacy pipeline.
 
 Use the **Processing profile** selector to control runtime behavior:
 

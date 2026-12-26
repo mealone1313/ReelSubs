@@ -1,4 +1,6 @@
 import unittest
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -344,59 +346,74 @@ class SubtitleHelpersTests(unittest.TestCase):
 
     def test_proofread_with_ollama_runs_qwen3_and_returns_trimmed_output(self):
         srt_text = "1\n00:00:01,000 --> 00:00:02,000\nHello.\n"
-        result = Mock(stdout="  " + srt_text + "\n")
+        response = io.BytesIO(
+            json.dumps({"response": "  " + srt_text + "\n"}).encode()
+        )
 
-        with patch("reelsubs_core.subprocess.run", return_value=result) as run:
+        with (
+            patch("reelsubs_core.ollama_runtime.OllamaServer"),
+            patch(
+                "reelsubs_core.ollama_runtime.base_url",
+                return_value="http://127.0.0.1:11435",
+            ),
+            patch(
+                "reelsubs_core.urllib.request.urlopen", return_value=response
+            ) as urlopen,
+        ):
             proofread = proofread_with_ollama(srt_text)
 
         self.assertEqual(proofread, srt_text.strip())
-        run.assert_called_once()
-        args, kwargs = run.call_args
-        self.assertEqual(args[0], ["ollama", "run", "qwen3:8b", "--think=false"])
-        self.assertIn("Return ONLY the complete corrected SRT file.", kwargs["input"])
-        self.assertIn("television audio, radio broadcasts", kwargs["input"])
-        self.assertIn("advertising, song lyrics", kwargs["input"])
-        self.assertIn("(BACKGROUND)", kwargs["input"])
-        self.assertIn("Do not modify timestamps or speaker labels", kwargs["input"])
-        self.assertIn(srt_text, kwargs["input"])
-        self.assertTrue(kwargs["capture_output"])
-        self.assertTrue(kwargs["text"])
-        self.assertTrue(kwargs["check"])
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, "http://127.0.0.1:11435/api/generate")
+        self.assertEqual(payload["model"], "qwen3:8b")
+        self.assertFalse(payload["think"])
+        self.assertIn("Return ONLY the complete corrected SRT file.", payload["prompt"])
+        self.assertIn("television audio, radio broadcasts", payload["prompt"])
+        self.assertIn("advertising, song lyrics", payload["prompt"])
+        self.assertIn("(BACKGROUND)", payload["prompt"])
+        self.assertIn("Do not modify timestamps or speaker labels", payload["prompt"])
+        self.assertIn(srt_text, payload["prompt"])
 
     def test_check_ollama_reports_each_failure(self):
         cases = (
-            (Mock(stdout="NAME ID\nqwen3:8b abc\n"), True, "ready"),
-            (Mock(stdout="NAME ID\nqwen3:latest abc\n"), False, "qwen3:8b"),
-            (Mock(stdout="NAME ID\nllama3:latest abc\n"), False, "qwen3:8b"),
-            (FileNotFoundError(), False, "not found on PATH"),
-            (subprocess.TimeoutExpired("ollama", 15), False, "did not respond"),
-            (subprocess.CalledProcessError(1, "ollama", stderr="connection refused"), False,
-             "server is not running (connection refused)"),
+            ((True, "Ollama and qwen3:8b are ready"), True, "ready"),
+            ((False, "the qwen3:8b model is not installed"), False, "qwen3:8b"),
+            ((False, "runtime is not installed"), False, "not installed"),
         )
         for outcome, ready, message in cases:
             with self.subTest(message=message):
-                kwargs = ({"side_effect": outcome} if isinstance(outcome, BaseException)
-                          else {"return_value": outcome})
-                with patch("reelsubs_core.subprocess.run", **kwargs):
+                with patch(
+                    "reelsubs_core.ollama_runtime.check_runtime",
+                    return_value=outcome,
+                ):
                     ok, status = check_ollama()
                 self.assertEqual(ok, ready)
                 self.assertIn(message, status)
 
     def test_translate_with_ollama_uses_translation_prompt(self):
         srt_text = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola.\n"
-        result = Mock(stdout=srt_text)
+        response = io.BytesIO(json.dumps({"response": srt_text}).encode())
 
-        with patch("reelsubs_core.subprocess.run", return_value=result) as run:
+        with (
+            patch("reelsubs_core.ollama_runtime.OllamaServer"),
+            patch(
+                "reelsubs_core.ollama_runtime.base_url",
+                return_value="http://127.0.0.1:11435",
+            ),
+            patch(
+                "reelsubs_core.urllib.request.urlopen", return_value=response
+            ) as urlopen,
+        ):
             translate_with_ollama(srt_text, "Spanish")
 
-        args, kwargs = run.call_args
-        self.assertEqual(args[0], ["ollama", "run", "qwen3:8b", "--think=false"])
-        self.assertIn("Translate the text of this Spanish subtitle file", kwargs["input"])
-        self.assertIn("Preserve the tense", kwargs["input"])
-        self.assertIn("Preserve every (BACKGROUND) tag exactly", kwargs["input"])
-        self.assertIn("Preserve all timestamps exactly", kwargs["input"])
-        self.assertIn("Preserve all speaker labels", kwargs["input"])
-        self.assertIn(srt_text, kwargs["input"])
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertIn("Translate the text of this Spanish subtitle file", payload["prompt"])
+        self.assertIn("Preserve the tense", payload["prompt"])
+        self.assertIn("Preserve every (BACKGROUND) tag exactly", payload["prompt"])
+        self.assertIn("Preserve all timestamps exactly", payload["prompt"])
+        self.assertIn("Preserve all speaker labels", payload["prompt"])
+        self.assertIn(srt_text, payload["prompt"])
 
     def test_structure_matches_requires_same_numbers_timestamps_and_speakers(self):
         source = "1\n00:00:01,000 --> 00:00:02,000\n[Speaker 1] Hola\n"

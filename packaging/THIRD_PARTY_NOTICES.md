@@ -12,5 +12,9 @@ The ReelSubs AppImage includes these separately licensed components:
 - Python packages and downloaded models retain their respective upstream
   licenses, terms, and access restrictions. See each project and model card
   before redistribution.
+- The setup wizard downloads Ollama `v0.40.26` from its official GitHub
+  release and verifies the pinned architecture-specific SHA-256 before
+  extraction. Ollama is not embedded in the AppImage. Its source and license
+  are available from <https://github.com/ollama/ollama>.
 - The AppImage runtime is distributed under Apache-2.0. Its license and source
   are available from <https://github.com/ssh-mitm/appimage>.

@@ -34,6 +34,7 @@ preflight() {
         reelsubs_core.py
         reelsubs_qt.py
         setup_wizard.py
+        ollama_runtime.py
         standard_pipeline.py
         requirements.txt
         requirements-whisperx.txt
@@ -64,7 +65,7 @@ sudo dnf install -y \
     make
 
 mkdir -p "$PROJECT_DIR"
-cp "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
+cp "$SCRIPT_DIR/ollama_runtime.py" "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
     "$SCRIPT_DIR/setup_wizard.py" "$SCRIPT_DIR/standard_pipeline.py" \
     "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" \
     "$PROJECT_DIR/"
@@ -91,23 +92,6 @@ cd "$PROJECT_DIR"
 export REELSUB_WHISPERX="$PROJECT_DIR/whisperx-venv/bin/whisperx"
 export REELSUB_SETUP_WIZARD=1
 export TORCH_HOME="\${TORCH_HOME:-$HOME/.cache/torch}"
-STARTED_OLLAMA=""
-if command -v ollama >/dev/null 2>&1 && ! pgrep -x ollama >/dev/null 2>&1; then
-  if systemctl --user cat ollama.service >/dev/null 2>&1; then
-    systemctl --user start ollama.service && STARTED_OLLAMA="service"
-  else
-    ollama serve >/dev/null 2>&1 &
-    STARTED_OLLAMA="\$!"
-  fi
-fi
-stop_ollama() {
-  if [ "\$STARTED_OLLAMA" = "service" ]; then
-    systemctl --user stop ollama.service || true
-  elif [ -n "\$STARTED_OLLAMA" ]; then
-    kill "\$STARTED_OLLAMA" 2>/dev/null || true
-  fi
-}
-trap stop_ollama EXIT
 "$PROJECT_DIR/venv/bin/python" "$PROJECT_DIR/reelsubs_qt.py" "\$@"
 EOF
 chmod 755 "$PROJECT_DIR/launch.sh"

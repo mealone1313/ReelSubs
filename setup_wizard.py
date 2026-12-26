@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 import reelsubs_core
+import ollama_runtime
 
 
 MODEL_REPOSITORIES = (
@@ -34,6 +35,9 @@ MODEL_REPOSITORIES = (
     "pyannote/speaker-diarization-3.1",
     "pyannote/segmentation-3.0",
 )
+DEMUCS_WEIGHT_FILENAME = "955717e8-8726e21a.th"
+RECOMMENDED_FREE_SPACE_GIB = 25.0
+RECOMMENDED_MEMORY_GIB = 8.0
 
 
 def _available_memory_gib() -> float | None:
@@ -66,13 +70,85 @@ def _module_available(name: str) -> bool:
         return False
 
 
+def _cache_homes() -> tuple[Path, Path]:
+    cache_home = Path(
+        os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")
+    ).expanduser()
+    hf_home = Path(
+        os.environ.get("HF_HOME", cache_home / "huggingface")
+    ).expanduser()
+    hf_hub_cache = Path(
+        os.environ.get(
+            "HF_HUB_CACHE",
+            os.environ.get("HUGGINGFACE_HUB_CACHE", hf_home / "hub"),
+        )
+    ).expanduser()
+    torch_home = Path(
+        os.environ.get("TORCH_HOME", cache_home / "torch")
+    ).expanduser()
+    return hf_hub_cache, torch_home / "hub"
+
+
+def _hugging_face_repository_cached(
+    repository: str, hf_hub_cache: Path
+) -> bool:
+    try:
+        from huggingface_hub import snapshot_download
+
+        snapshot = Path(
+            snapshot_download(
+                repo_id=repository,
+                cache_dir=str(hf_hub_cache),
+                local_files_only=True,
+            )
+        )
+        artifacts = list(snapshot.rglob("*"))
+        return bool(artifacts) and all(
+            artifact.resolve(strict=True).exists()
+            for artifact in artifacts
+        )
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
+
+
+def _demucs_model_cached(torch_hub: Path) -> bool:
+    return (torch_hub / "checkpoints" / DEMUCS_WEIGHT_FILENAME).is_file()
+
+
+def model_cache_status() -> list[str]:
+    hf_hub_cache, torch_hub = _cache_homes()
+    labels = (
+        ("WhisperX large-v3", MODEL_REPOSITORIES[0]),
+        ("pyannote speaker diarization", MODEL_REPOSITORIES[1]),
+        ("pyannote segmentation", MODEL_REPOSITORIES[2]),
+    )
+    lines = [
+        (
+            f"{'Cached' if _hugging_face_repository_cached(repository, hf_hub_cache) else 'Needs download'}"
+            f" — {label}"
+        )
+        for label, repository in labels
+    ]
+    lines.append(
+        f"{'Cached' if _demucs_model_cached(torch_hub) else 'Needs download'}"
+        " — Demucs htdemucs"
+    )
+    ollama_cached = ollama_runtime.model_cached()
+    lines.append(
+        (
+            f"{'Cached' if ollama_cached else 'Needs download'} — "
+            f"{reelsubs_core.OLLAMA_MODEL}"
+        )
+    )
+    return lines
+
+
 def runtime_status() -> list[str]:
     import standard_pipeline
 
     checks = [
         ("FFmpeg", shutil.which("ffmpeg")),
         ("FFprobe", shutil.which("ffprobe")),
-        ("Ollama", shutil.which("ollama")),
         ("PyTorch", _module_available("torch")),
         ("Demucs", _module_available("demucs")),
         ("pyannote.audio", _module_available("pyannote.audio")),
@@ -89,28 +165,26 @@ def runtime_status() -> list[str]:
         for name, found in checks
     ]
     lines.append(f"{'Ready' if whisperx else 'Missing'} — WhisperX")
-    ollama_ready, ollama_message = reelsubs_core.check_ollama()
-    lines.append(
-        f"{'Ready' if ollama_ready else 'Needs setup'} — {ollama_message}"
-    )
+    lines.append(ollama_runtime.runtime_status())
     lines.append(f"CPU threads: {os.cpu_count() or 'unknown'}")
     memory = _available_memory_gib()
-    lines.append(
-        f"Available memory: {memory:.1f} GiB" if memory is not None
-        else "Available memory: unknown"
-    )
-    hf_home = Path(
-        os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")
-    ).expanduser()
-    torch_home = Path(
-        os.environ.get("TORCH_HOME", Path.home() / ".cache" / "torch")
-    ).expanduser()
-    for label, path in (("Hugging Face cache", hf_home), ("PyTorch cache", torch_home)):
+    if memory is None:
+        lines.append("Available memory: unknown")
+    elif memory < RECOMMENDED_MEMORY_GIB:
+        lines.append(
+            f"Limited — available memory: {memory:.1f} GiB "
+            f"(recommended: {RECOMMENDED_MEMORY_GIB:.0f} GiB or more)"
+        )
+    else:
+        lines.append(f"Available memory: {memory:.1f} GiB")
+    hf_hub_cache, torch_hub = _cache_homes()
+    for label, path in (("Hugging Face cache", hf_hub_cache), ("PyTorch cache", torch_hub)):
         free = _free_space_gib(path)
         lines.append(
             f"{label} free space: {free:.1f} GiB" if free is not None
             else f"{label} free space: unavailable"
         )
+    lines.extend(model_cache_status())
     return lines
 
 
@@ -119,12 +193,19 @@ def _download_prerequisite_errors() -> list[str]:
 
     errors = [
         f"Missing command: {command}"
-        for command in ("ffmpeg", "ffprobe", "ollama")
+        for command in ("ffmpeg", "ffprobe")
         if shutil.which(command) is None
     ]
     errors.extend(
         f"Missing Python package: {name}"
-        for name in ("torch", "demucs", "pyannote.audio", "huggingface_hub", "tqdm")
+        for name in (
+            "torch",
+            "demucs",
+            "pyannote.audio",
+            "huggingface_hub",
+            "tqdm",
+            "zstandard",
+        )
         if not _module_available(name)
     )
     try:
@@ -132,14 +213,6 @@ def _download_prerequisite_errors() -> list[str]:
     except RuntimeError as error:
         errors.append(f"WhisperX is unavailable: {error}")
 
-    ollama_ready, ollama_message = reelsubs_core.check_ollama()
-    if (
-        not ollama_ready
-        and not ollama_message.startswith(
-            f"the {reelsubs_core.OLLAMA_MODEL} model is not installed"
-        )
-    ):
-        errors.append(f"Ollama is not ready: {ollama_message}")
     return errors
 
 
@@ -155,6 +228,7 @@ class ModelDownloadWorker(QThread):
 
     def run(self) -> None:
         try:
+            self._download_ollama_runtime()
             self._download_hugging_face_models()
             self._download_demucs_model()
             self._download_ollama_model()
@@ -165,12 +239,31 @@ class ModelDownloadWorker(QThread):
         self.progress.emit(100)
         self.succeeded.emit()
 
+    def _download_ollama_runtime(self) -> None:
+        existing = ollama_runtime.executable()
+        if existing is not None:
+            self.status.emit(f"Using existing Ollama runtime: {existing}")
+            self.progress.emit(15)
+            return
+        self.status.emit(
+            f"Installing managed Ollama runtime {ollama_runtime.OLLAMA_VERSION}"
+        )
+
+        def report_progress(downloaded: int, total: int) -> None:
+            if total > 0:
+                self.progress.emit(round(downloaded / total * 15))
+
+        executable = ollama_runtime.install_runtime(report_progress)
+        if not executable.is_file():
+            raise RuntimeError("The managed Ollama runtime was not installed.")
+        self.progress.emit(15)
+
     def _download_hugging_face_models(self) -> None:
         from huggingface_hub import snapshot_download
         from tqdm.auto import tqdm
 
         for index, repository in enumerate(MODEL_REPOSITORIES):
-            base = index * 20
+            base = 15 + index * 15
             self.status.emit(f"Downloading Hugging Face model: {repository}")
 
             class ProgressTqdm(tqdm):
@@ -181,7 +274,7 @@ class ModelDownloadWorker(QThread):
                     result = super(ProgressTqdm, bar).update(amount)
                     if bar.total:
                         fraction = min(1.0, bar.n / bar.total)
-                        self.progress.emit(round(base + fraction * 20))
+                        self.progress.emit(round(base + fraction * 15))
                     return result
 
             snapshot_download(
@@ -189,7 +282,7 @@ class ModelDownloadWorker(QThread):
                 token=self.token,
                 tqdm_class=ProgressTqdm,
             )
-            self.progress.emit((index + 1) * 20)
+            self.progress.emit(base + 15)
 
     def _download_demucs_model(self) -> None:
         self.status.emit("Downloading Demucs htdemucs weights")
@@ -200,50 +293,64 @@ class ModelDownloadWorker(QThread):
         self.progress.emit(75)
 
     def _download_ollama_model(self) -> None:
-        executable = shutil.which("ollama")
+        executable = ollama_runtime.executable()
         if executable is None:
             raise RuntimeError(
-                "Ollama is not installed. Install and start Ollama, then retry."
+                "The managed Ollama runtime is unavailable. Retry the runtime download."
             )
         self.status.emit(f"Downloading Ollama model: {reelsubs_core.OLLAMA_MODEL}")
-        process = subprocess.Popen(
-            [executable, "pull", reelsubs_core.OLLAMA_MODEL],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=0,
-        )
-        if process.stdout is None:
-            raise RuntimeError("Could not read Ollama download progress.")
-
-        pending = bytearray()
-        last_output = ""
-        while chunk := os.read(process.stdout.fileno(), 4096):
-            pending.extend(chunk)
-            while b"\n" in pending or b"\r" in pending:
-                newline_positions = [
-                    position for marker in (b"\n", b"\r")
-                    if (position := pending.find(marker)) >= 0
-                ]
-                end = min(newline_positions)
-                line = bytes(pending[:end]).decode("utf-8", errors="replace").strip()
-                del pending[:end + 1]
-                if line:
-                    last_output = line
-                    match = re.search(r"(\d+(?:\.\d+)?)%", line)
-                    if match:
-                        self.progress.emit(
-                            75 + round(float(match.group(1)) * 0.25)
-                        )
-                    self.status.emit(line)
-        if pending:
-            last_output = pending.decode("utf-8", errors="replace").strip()
-            if last_output:
-                self.status.emit(last_output)
-        result = process.wait()
-        if result:
-            raise RuntimeError(
-                f"ollama pull failed with exit code {result}: {last_output}"
+        with ollama_runtime.OllamaServer():
+            environment = os.environ.copy()
+            environment["OLLAMA_HOST"] = ollama_runtime.base_url().removeprefix(
+                "http://"
+            ).removeprefix("https://")
+            if Path(executable) == ollama_runtime.managed_executable():
+                environment["OLLAMA_MODELS"] = str(
+                    ollama_runtime.models_directory()
+                )
+            process = subprocess.Popen(
+                [executable, "pull", reelsubs_core.OLLAMA_MODEL],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+                env=environment,
             )
+            if process.stdout is None:
+                raise RuntimeError("Could not read Ollama download progress.")
+
+            pending = bytearray()
+            last_output = ""
+            while chunk := os.read(process.stdout.fileno(), 4096):
+                pending.extend(chunk)
+                while b"\n" in pending or b"\r" in pending:
+                    newline_positions = [
+                        position for marker in (b"\n", b"\r")
+                        if (position := pending.find(marker)) >= 0
+                    ]
+                    end = min(newline_positions)
+                    line = bytes(pending[:end]).decode(
+                        "utf-8", errors="replace"
+                    ).strip()
+                    del pending[:end + 1]
+                    if line:
+                        last_output = line
+                        match = re.search(r"(\d+(?:\.\d+)?)%", line)
+                        if match:
+                            self.progress.emit(
+                                75 + round(float(match.group(1)) * 0.25)
+                            )
+                        self.status.emit(line)
+            if pending:
+                last_output = pending.decode(
+                    "utf-8", errors="replace"
+                ).strip()
+                if last_output:
+                    self.status.emit(last_output)
+            result = process.wait()
+            if result:
+                raise RuntimeError(
+                    f"ollama pull failed with exit code {result}: {last_output}"
+                )
 
 
 class SetupWizardDialog(QDialog):
@@ -382,34 +489,22 @@ class SetupWizardDialog(QDialog):
                 + "\n".join(prerequisites),
             )
             return
+        hf_hub_cache, torch_hub = _cache_homes()
         cache_paths = (
-            (
-                "Hugging Face cache",
-                Path(
-                    os.environ.get(
-                        "HF_HOME", Path.home() / ".cache" / "huggingface"
-                    )
-                ).expanduser(),
-            ),
-            (
-                "PyTorch cache",
-                Path(
-                    os.environ.get(
-                        "TORCH_HOME", Path.home() / ".cache" / "torch"
-                    )
-                ).expanduser(),
-            ),
+            ("Hugging Face cache", hf_hub_cache),
+            ("PyTorch cache", torch_hub),
         )
         low_space = [
             label
             for label, path in cache_paths
-            if (space := _free_space_gib(path)) is not None and space < 12
+            if (space := _free_space_gib(path)) is not None
+            and space < RECOMMENDED_FREE_SPACE_GIB
         ]
         if low_space:
             response = QMessageBox.question(
                 self,
                 "Low disk space",
-                "Less than 12 GiB is available for "
+                f"Less than {RECOMMENDED_FREE_SPACE_GIB:.0f} GiB is available for "
                 + " and ".join(low_space)
                 + ". Model downloads need several GiB and may fail. Continue anyway?",
                 QMessageBox.Yes | QMessageBox.No,
@@ -441,6 +536,10 @@ class SetupWizardDialog(QDialog):
         self.progress_bar.setValue(0)
         self.log.clear()
         self.status.setText("Starting model downloads…")
+        self.log.appendPlainText(
+            "Completed files are cached. If a download is interrupted, retrying "
+            "will reuse the files already downloaded."
+        )
         self.worker = ModelDownloadWorker(token, self)
         self.worker.status.connect(self._on_status)
         self.worker.progress.connect(self.progress_bar.setValue)

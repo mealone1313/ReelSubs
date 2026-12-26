@@ -621,6 +621,7 @@ class StandardPipelineTests(unittest.TestCase):
                 ),
                 patch.object(pipeline.shutil, "which", return_value="/usr/bin/mock"),
                 patch.object(pipeline, "whisperx_executable", return_value="/whisperx"),
+                patch.object(pipeline.ollama_runtime, "OllamaServer"),
                 patch.object(pipeline.reelsubs_core, "check_ollama", return_value=(True, "ready")),
                 patch.object(pipeline.reelsubs_core, "ensure_torchaudio_legacy_io"),
                 patch.object(pipeline.reelsubs_core, "ensure_huggingface_hub_auth_compatibility"),

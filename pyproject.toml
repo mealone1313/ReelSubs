@@ -18,13 +18,20 @@ dependencies = [
     "torch==2.6.0+cpu",
     "torchaudio==2.6.0+cpu",
     "whisperx==3.4.2",
+    "zstandard>=0.23,<1",
 ]
 
 [project.scripts]
 reelsubs = "reelsubs_qt:main"
 
 [tool.setuptools]
-py-modules = ["reelsubs_core", "reelsubs_qt", "setup_wizard", "standard_pipeline"]
+py-modules = [
+    "ollama_runtime",
+    "reelsubs_core",
+    "reelsubs_qt",
+    "setup_wizard",
+    "standard_pipeline",
+]
 
 [tool.appimage]
 app = "ReelSubs"

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import reelsubs_core
+import ollama_runtime
 
 
 WHISPERX_MODEL = "large-v3"
@@ -301,7 +302,7 @@ def request_ollama_edits(
         "options": {"temperature": temperature},
     }
     request = urllib.request.Request(
-        "http://127.0.0.1:11434/api/generate",
+        f"{ollama_runtime.base_url()}/api/generate",
         method="POST",
         headers={"Content-Type": "application/json"},
         data=json.dumps(payload, ensure_ascii=False).encode(),
@@ -524,12 +525,15 @@ def process_batch(
     profile: str = "balanced",
     max_workers: int = 1,
 ) -> None:
+    ollama_server: ollama_runtime.OllamaServer | None = None
     try:
         profile_name, _ = profile_settings(profile)
-        for command in ("ffmpeg", "ffprobe", "ollama"):
+        for command in ("ffmpeg", "ffprobe"):
             if not shutil.which(command):
                 raise RuntimeError(f"{command} is required for the standard pipeline.")
         whisperx_executable()
+        ollama_server = ollama_runtime.OllamaServer()
+        ollama_server.__enter__()
         ready, reason = reelsubs_core.check_ollama()
         if not ready:
             raise RuntimeError(f"Ollama/Qwen3 is required: {reason}")
@@ -666,3 +670,6 @@ def process_batch(
             gui.events.put(("done", message))
     except Exception as error:
         gui.events.put(("error", f"Standard pipeline failed: {type(error).__name__}: {error}"))
+    finally:
+        if ollama_server is not None:
+            ollama_server.__exit__(None, None, None)

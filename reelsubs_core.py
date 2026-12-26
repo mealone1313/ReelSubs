@@ -8,10 +8,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import json
+import urllib.request
 import wave
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+import ollama_runtime
 
 SRT_TIMESTAMP_PATTERN = re.compile(
     r"^\d{2}:\d{2}:\d{2},\d{3}\s-->\s\d{2}:\d{2}:\d{2},\d{3}$"
@@ -20,7 +24,7 @@ MEDIA_EXTENSIONS = {
     ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v",
     ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
 }
-OLLAMA_MODEL = "qwen3:8b"
+OLLAMA_MODEL = ollama_runtime.OLLAMA_MODEL
 
 LIGHT_COLORS = {
     "background": "#0D0F12",
@@ -141,40 +145,31 @@ def language_name(code: str) -> str:
 
 
 def run_ollama(prompt: str) -> str:
-    result = subprocess.run(
-        ["ollama", "run", OLLAMA_MODEL, "--think=false"],
-        input=prompt,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    return result.stdout.strip()
+    with ollama_runtime.OllamaServer():
+        request = urllib.request.Request(
+            f"{ollama_runtime.base_url()}/api/generate",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            data=json.dumps(
+                {
+                    "model": OLLAMA_MODEL,
+                    "prompt": prompt,
+                    "stream": False,
+                    "think": False,
+                }
+            ).encode(),
+        )
+        with urllib.request.urlopen(request, timeout=1800) as response:
+            result = json.load(response)
+    output = result.get("response") if isinstance(result, dict) else None
+    if not isinstance(output, str):
+        raise RuntimeError("Ollama returned an invalid text response.")
+    return output.strip()
 
 
 def check_ollama() -> tuple[bool, str]:
-    """Report whether Ollama and ReelSubs' pinned Qwen model are usable."""
-    try:
-        result = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=15,
-        )
-    except FileNotFoundError:
-        return False, "the ollama command was not found on PATH"
-    except subprocess.TimeoutExpired:
-        return False, "the Ollama server did not respond"
-    except subprocess.CalledProcessError as error:
-        details = (error.stderr or "").strip() or str(error)
-        return False, f"the Ollama server is not running ({details})"
-    if not re.search(r"^qwen3:8b(?:\s|$)", result.stdout, re.MULTILINE):
-        return False, (
-            f"the {OLLAMA_MODEL} model is not installed "
-            f"(run: ollama pull {OLLAMA_MODEL})"
-        )
-    return True, f"Ollama and {OLLAMA_MODEL} are ready"
+    """Report whether the configured Ollama-compatible runtime is usable."""
+    return ollama_runtime.check_runtime()
 
 
 def proofread_with_ollama(srt_text: str, language: str = "English") -> str:

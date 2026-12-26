@@ -9,6 +9,7 @@ mkdir -p "$OUTPUT_DIR"
 tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     --transform='s,^,ReelSubs/,' \
     reelsubs_core.py \
+    ollama_runtime.py \
     reelsubs_qt.py \
     setup_wizard.py \
     standard_pipeline.py \
@@ -34,6 +35,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     LICENSE \
     test_app.py \
     test_standard_pipeline.py \
+    test_ollama_runtime.py \
     .gitignore
 
 printf 'Created Linux installer bundle: %s\n' "$OUTPUT_FILE"
