@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 
@@ -13,7 +14,7 @@ hiddenimports = [
     "setup_wizard",
     "standard_pipeline",
 ]
-for package in (
+packages = [
     "demucs",
     "faster_whisper",
     "huggingface_hub",
@@ -22,7 +23,11 @@ for package in (
     "torch",
     "torchaudio",
     "whisperx",
-):
+]
+if sys.platform == "darwin":
+    packages.append("torchcodec")
+
+for package in packages:
     package_datas, package_binaries, package_hidden = collect_all(package)
     datas += package_datas
     binaries += package_binaries
