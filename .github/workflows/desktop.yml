@@ -63,7 +63,7 @@ jobs:
           fi
           python -m pip install -r requirements.txt
           python -m pip install -r requirements-whisperx.txt
-          python -m pip install "pyinstaller>=6,<7"
+          python -m pip install "pyinstaller>=6,<7" "pillow>=10"
           python -m pip check
       - name: Compile application modules
         run: python -m py_compile ollama_runtime.py reelsubs_core.py reelsubs_qt.py setup_wizard.py standard_pipeline.py

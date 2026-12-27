@@ -14,6 +14,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     setup_wizard.py \
     standard_pipeline.py \
     icons/reelsubs.png \
+    icons/reelsubs.svg \
     install.sh \
     make-usb-bundle.sh \
     setup-usb.sh \
