@@ -33,7 +33,17 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         shell: bash
         run: |
-          python -c 'import os,reelsubs_core; expected=f"v{reelsubs_core.__version__}"; actual=os.environ["RELEASE_TAG"]; raise SystemExit(f"Release tag {actual} does not match package version {expected}") if actual != expected else None'
+          python - <<'PY'
+          import os
+          import reelsubs_core
+
+          expected = f"v{reelsubs_core.__version__}"
+          actual = os.environ["RELEASE_TAG"]
+          if actual != expected:
+              raise SystemExit(
+                  f"Release tag {actual} does not match package version {expected}"
+              )
+          PY
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
