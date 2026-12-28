@@ -45,6 +45,7 @@ executable = EXE(
     exclude_binaries=True,
     name="ReelSubs",
     console=False,
+    icon=str(project / "icons" / "reelsubs.png"),
 )
 collection = COLLECT(
     executable,

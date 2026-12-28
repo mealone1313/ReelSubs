@@ -331,8 +331,6 @@ downloaded models have their own licenses and access conditions. Verify that
 each media file, subtitle, dataset, model, and included asset may lawfully be
 processed and redistributed for the intended use.
 
-The ReelSubs application icon in [icons/reelsubs.png](icons/reelsubs.png) was
-created from the maintainer's original concept and prompts using AI-assisted
-image generation. No third-party icon or logo is knowingly incorporated. The
-icon is distributed with this repository under the project's MIT License to
-the extent permitted by applicable law.
+The ReelSubs application icon is provided in [PNG](icons/reelsubs.png) and
+[SVG](icons/reelsubs.svg) formats. It is distributed under the project's MIT
+License to the extent permitted by applicable law.
