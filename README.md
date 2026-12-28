@@ -12,6 +12,8 @@ pyannote diarization and Qwen3 translation and cleanup.
 - Save each approved final SRT beside its original media file.
 - Transcribe speech with WhisperX large-v3 and produce English subtitles.
 - Add speaker labels using pyannote diarization.
+- Tune speaker-count constraints, clustering sensitivity, and short-gap
+  handling from the desktop interface.
 - Translate non-English speech and polish English subtitles with Ollama and pinned `qwen3:8b`.
 - Optionally create a detected-language transcript without speaker labels,
   translation, pyannote access, or Qwen3.
@@ -197,6 +199,14 @@ Use the **Processing profile** selector to control runtime behavior:
 - Optional queue mode: enable **2-worker parallel queue mode** in the app to
   process up to two files concurrently during batch runs.
 
+In full mode, diarization controls can constrain the exact number of speakers
+or a minimum/maximum range. Leave counts on **automatic** when the recording
+is not known in advance. The advanced defaults match
+`pyannote/speaker-diarization-3.1`: centroid clustering, threshold `0.704565`,
+minimum cluster size `12`, and `0` seconds of short-gap filling. Lower clustering
+thresholds tend to split voices into more speakers; higher values tend to merge
+voices. These are per-file tuning controls, not retrained model weights.
+
 ReelSubs also tunes WhisperX CPU settings to available hardware each run. For
 high-core systems it increases batch and thread counts automatically; for lower
 core systems it clamps thread usage to avoid oversubscription. If needed, set
@@ -254,7 +264,10 @@ and are discarded.
 For each file in every mode, ReelSubs extracts a 44.1 kHz stereo WAV, applies strong FFmpeg
 `afftdn` noise reduction, and separates all four Demucs `htdemucs` stems.
 WhisperX large-v3 detects the source language, transcribes and aligns source
-words. Full mode runs pyannote on the vocal stem and maps speakers by overlap.
+words. Full mode runs pyannote on the vocal stem. Aligned words are assigned by
+accumulated temporal overlap, and transcript segments are split at reliable
+speaker changes. A segment with incomplete word timing retains its original
+timing and receives the speaker with greatest total overlap.
 English mode omits this stage. English and full modes translate each source
 cue with context using `qwen3:8b`, then ask
 `qwen3:8b` to polish the English text. It rejects changed cue numbers,
@@ -300,19 +313,22 @@ pyannote checkpoint metadata types required by recent PyTorch safe loading.
 
 ## Run tests
 
-The tests use the Python standard library and PySide6. Qt interface tests run
-with the offscreen platform and do not require a graphical display:
+The complete tests use the Python standard library and the isolated test
+dependencies in `requirements-test.txt`. Create a virtual environment and run:
 
 ```bash
-python3 -m unittest -v
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-test.txt
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v
 ```
 
 ## Notes
 
 - PyTorch and model downloads are large. The pipeline runs Demucs and WhisperX
   on CPU; speaker diarization uses its own device configuration.
-- Speaker labels are assigned to each transcript segment by maximum time
-  overlap with the diarization turns.
+- Speaker labels are assigned to aligned words by accumulated overlap. Cues are
+  split at speaker changes; segments lacking complete word alignment use a
+  segment-level overlap fallback.
 - Translation and speaker labels are model-generated and may contain errors.
 - AI-generated subtitles must be reviewed by a person, especially before
   accessibility, legal, medical, educational, or public-facing use.
