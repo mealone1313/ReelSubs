@@ -79,29 +79,114 @@ def format_srt_time(seconds: float) -> str:
 def speaker_for_segment(
     start: float, end: float, turns: list[tuple[float, float, str]]
 ) -> str:
-    """Return the speaker with the greatest time overlap with a transcript segment."""
-    best_speaker = "UNKNOWN"
-    greatest_overlap = 0.0
+    """Return the speaker with the greatest accumulated overlap."""
+    overlaps: dict[str, float] = {}
     for turn_start, turn_end, speaker in turns:
         overlap = max(0.0, min(end, turn_end) - max(start, turn_start))
-        if overlap > greatest_overlap:
-            greatest_overlap = overlap
-            best_speaker = speaker
-    return best_speaker
+        if overlap > 0:
+            overlaps[speaker] = overlaps.get(speaker, 0.0) + overlap
+    if not overlaps:
+        return "UNKNOWN"
+    return max(overlaps, key=overlaps.get)
+
+
+def _display_speaker(speaker: str) -> str:
+    if speaker.startswith("SPEAKER_"):
+        try:
+            return f"Speaker {int(speaker.removeprefix('SPEAKER_')) + 1}"
+        except ValueError:
+            pass
+    return speaker
+
+
+def diarized_segments(
+    segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]
+) -> list[dict[str, Any]]:
+    """Assign speakers to aligned words and split at speaker changes."""
+    result = []
+    for segment in segments:
+        start = float(segment["start"])
+        end = float(segment["end"])
+        text = str(segment["text"]).strip()
+        words = segment.get("words")
+        aligned_words = []
+        if isinstance(words, list):
+            for word in words:
+                if not isinstance(word, dict):
+                    continue
+                try:
+                    word_start = float(word["start"])
+                    word_end = float(word["end"])
+                except (KeyError, TypeError, ValueError):
+                    aligned_words = []
+                    break
+                if word_end <= word_start or word_start < start or word_end > end:
+                    aligned_words = []
+                    break
+                aligned_words.append((word_start, word_end, str(word.get("word", ""))))
+
+        if not aligned_words or len(aligned_words) != len(words):
+            result.append(
+                {
+                    "start": start,
+                    "end": end,
+                    "text": text,
+                    "speaker": speaker_for_segment(start, end, turns),
+                }
+            )
+            continue
+
+        groups: list[dict[str, Any]] = []
+        for word_start, word_end, word_text in aligned_words:
+            speaker = speaker_for_segment(word_start, word_end, turns)
+            if groups and groups[-1]["speaker"] == speaker:
+                groups[-1]["end"] = word_end
+                existing = groups[-1]["text"]
+                if (
+                    existing
+                    and not existing[-1].isspace()
+                    and word_text
+                    and not word_text[0].isspace()
+                    and word_text[0] not in ".,!?;:)]}"
+                ):
+                    groups[-1]["text"] += " "
+                groups[-1]["text"] += word_text
+            else:
+                groups.append(
+                    {
+                        "start": word_start,
+                        "end": word_end,
+                        "text": word_text,
+                        "speaker": speaker,
+                    }
+                )
+
+        if len(groups) == 1:
+            result.append(
+                {
+                    "start": start,
+                    "end": end,
+                    "text": text,
+                    "speaker": groups[0]["speaker"],
+                }
+            )
+            continue
+        for group in groups:
+            group["text"] = group["text"].strip()
+            if group["text"]:
+                result.append(group)
+    return result
 
 
 def build_srt(
     segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]
 ) -> str:
     entries = []
-    for segment in segments:
+    for segment in diarized_segments(segments, turns):
         start = float(segment["start"])
         end = float(segment["end"])
         text = str(segment["text"]).strip()
-        speaker = speaker_for_segment(start, end, turns)
-        if speaker.startswith("SPEAKER_"):
-            number = int(speaker.replace("SPEAKER_", "")) + 1
-            speaker = f"Speaker {number}"
+        speaker = _display_speaker(str(segment["speaker"]))
         entries.append(
             f"{len(entries) + 1}\n"
             f"{format_srt_time(start)} --> {format_srt_time(end)}\n"

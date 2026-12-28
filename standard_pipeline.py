@@ -27,6 +27,24 @@ DEMUC_MODEL = "htdemucs"
 QWEN_TRANSLATE_MODEL = reelsubs_core.OLLAMA_MODEL
 QWEN_POLISH_MODEL = reelsubs_core.OLLAMA_MODEL
 PYANNOTE_MODEL = "pyannote/speaker-diarization-3.1"
+DIARIZATION_DEFAULTS: dict[str, Any] = {
+    "num_speakers": None,
+    "min_speakers": None,
+    "max_speakers": None,
+    "clustering_threshold": 0.704565,
+    "clustering_min_cluster_size": 12,
+    "clustering_method": "centroid",
+    "min_duration_off": 0.0,
+}
+DIARIZATION_METHODS = (
+    "average",
+    "centroid",
+    "complete",
+    "median",
+    "single",
+    "ward",
+    "weighted",
+)
 
 PROCESSING_PROFILES: dict[str, dict[str, Any]] = {
     "quality": {
@@ -135,6 +153,71 @@ def mode_settings(mode: str) -> tuple[str, dict[str, Any]]:
         choices = ", ".join(sorted(PROCESSING_MODES))
         raise ValueError(f"Unknown processing mode '{mode}'. Choose from: {choices}.")
     return normalized, settings
+
+
+def diarization_settings(
+    settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    values = {**DIARIZATION_DEFAULTS, **(settings or {})}
+    for name in ("num_speakers", "min_speakers", "max_speakers"):
+        value = values[name]
+        if value in (None, 0, ""):
+            values[name] = None
+            continue
+        if isinstance(value, bool):
+            raise ValueError(f"{name} must be an integer or automatic.")
+        try:
+            value = int(value)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{name} must be an integer or automatic.") from error
+        if value < 1 or value > 100:
+            raise ValueError(f"{name} must be between 1 and 100.")
+        values[name] = value
+    if (
+        values["num_speakers"] is not None
+        and (
+            values["min_speakers"] is not None
+            or values["max_speakers"] is not None
+        )
+    ):
+        raise ValueError(
+            "Use either an exact speaker count or speaker range, not both."
+        )
+    if (
+        values["min_speakers"] is not None
+        and values["max_speakers"] is not None
+        and values["min_speakers"] > values["max_speakers"]
+    ):
+        raise ValueError("Minimum speakers cannot exceed maximum speakers.")
+
+    try:
+        threshold = float(values["clustering_threshold"])
+        min_duration_off = float(values["min_duration_off"])
+        min_cluster_size = int(values["clustering_min_cluster_size"])
+    except (TypeError, ValueError) as error:
+        raise ValueError("Diarization tuning values are invalid.") from error
+    if not 0.0 <= threshold <= 2.0:
+        raise ValueError("Clustering threshold must be between 0 and 2.")
+    if not 0.0 <= min_duration_off <= 5.0:
+        raise ValueError("Minimum silence duration must be between 0 and 5 seconds.")
+    if not 1 <= min_cluster_size <= 20:
+        raise ValueError("Minimum cluster size must be between 1 and 20.")
+    method = str(values["clustering_method"]).strip().lower()
+    if method not in DIARIZATION_METHODS:
+        raise ValueError(
+            f"Unknown clustering method '{method}'. Choose from: "
+            + ", ".join(DIARIZATION_METHODS)
+            + "."
+        )
+    values.update(
+        {
+            "clustering_threshold": threshold,
+            "clustering_min_cluster_size": min_cluster_size,
+            "clustering_method": method,
+            "min_duration_off": min_duration_off,
+        }
+    )
+    return values
 
 
 def tuned_whisperx_settings(settings: dict[str, Any]) -> tuple[int, int, int]:
@@ -599,6 +682,7 @@ def process(
     profile: str = "balanced",
     reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
     mode: str = "full",
+    diarization: dict[str, Any] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> list[str]:
     profile_name, settings = profile_settings(profile)
@@ -659,6 +743,7 @@ def process(
             reviewer,
             video,
             mode_name,
+            diarization,
             cancel_event,
         )
 
@@ -669,8 +754,10 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
            reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
            video: Path | None = None,
            mode: str = "full",
+           diarization: dict[str, Any] | None = None,
            cancel_event: threading.Event | None = None) -> list[str]:
     mode_name, mode_config = mode_settings(mode)
+    diarization_config = diarization_settings(diarization)
     log(f"Transcribing and aligning source language with WhisperX {WHISPERX_MODEL}.")
     check_cancelled(cancel_event)
     if cancel_event is None:
@@ -688,7 +775,12 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
         log("Running pyannote speaker diarization on vocals.")
         if diarizer is None:
             raise RuntimeError("Full mode requires a configured pyannote diarizer.")
-        annotation = diarizer(str(vocals))
+        speaker_limits = {
+            key: value
+            for key in ("num_speakers", "min_speakers", "max_speakers")
+            if (value := diarization_config[key]) is not None
+        }
+        annotation = diarizer(str(vocals), **speaker_limits)
         check_cancelled(cancel_event)
         turns = [(float(turn.start), float(turn.end), label)
                  for turn, _, label in annotation.itertracks(yield_label=True)]
@@ -746,6 +838,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
                    "processing_profile": profile,
                    "processing_mode": mode_name,
                    "speaker_labels": mode_config["speaker_labels"],
+                   "diarization": diarization_config,
                    "translated_to_english": mode_config["translate"] and language != "en"}, f, indent=2)
     if reviewer is not None and video is not None:
         check_cancelled(cancel_event)
@@ -777,6 +870,7 @@ def process_batch(
     profile: str = "balanced",
     max_workers: int = 1,
     mode: str = "full",
+    diarization: dict[str, Any] | None = None,
 ) -> None:
     ollama_server: ollama_runtime.OllamaServer | None = None
     cancel_event = getattr(gui, "cancel_event", None)
@@ -784,6 +878,7 @@ def process_batch(
         check_cancelled(cancel_event)
         profile_name, _ = profile_settings(profile)
         mode_name, mode_config = mode_settings(mode)
+        diarization_config = diarization_settings(diarization)
         ffmpeg_executable()
         whisperx_executable()
         check_cancelled(cancel_event)
@@ -818,13 +913,34 @@ def process_batch(
                     raise RuntimeError(
                         "Could not load pyannote diarization; verify model access."
                     )
+                instantiate = getattr(pipeline, "instantiate", None)
+                if callable(instantiate):
+                    instantiate(
+                        {
+                            "segmentation": {
+                                "min_duration_off": diarization_config[
+                                    "min_duration_off"
+                                ],
+                            },
+                            "clustering": {
+                                "method": diarization_config["clustering_method"],
+                                "min_cluster_size": diarization_config[
+                                    "clustering_min_cluster_size"
+                                ],
+                                "threshold": diarization_config[
+                                    "clustering_threshold"
+                                ],
+                            },
+                        }
+                    )
 
-                def diarize(audio: str) -> Any:
+                def diarize(audio: str, **speaker_limits: int) -> Any:
                     import torchaudio
 
                     waveform, sample_rate = torchaudio.load(audio)
                     return pipeline(
-                        {"waveform": waveform, "sample_rate": sample_rate}
+                        {"waveform": waveform, "sample_rate": sample_rate},
+                        **speaker_limits,
                     )
 
                 local_state.pipeline = diarize
@@ -867,6 +983,7 @@ def process_batch(
                 profile_name,
                 review_output,
                 mode_name,
+                diarization_config,
             )
             if cancel_event is None:
                 warnings = process(*arguments)
@@ -884,6 +1001,26 @@ def process_batch(
             ("log", f"Output mode: {mode_name} ({mode_config['description']})")
         )
         gui.events.put(("log", f"Queue workers: {requested_workers}"))
+        if mode_config["speaker_labels"]:
+            limits = [
+                f"{key}={value}"
+                for key in ("num_speakers", "min_speakers", "max_speakers")
+                if (value := diarization_config[key]) is not None
+            ]
+            gui.events.put(
+                (
+                    "log",
+                    "Diarization tuning: "
+                    + (
+                        ", ".join(limits)
+                        if limits
+                        else "speaker count=automatic"
+                    )
+                    + f"; clustering threshold={diarization_config['clustering_threshold']:.3f}"
+                    + f"; min cluster={diarization_config['clustering_min_cluster_size']}"
+                    + f"; gap fill={diarization_config['min_duration_off']:.2f}s.",
+                )
+            )
         if requested_workers == 1:
             for video, output in jobs:
                 if cancel_event is not None and cancel_event.is_set():

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -558,6 +560,55 @@ class ReelSubsApp(QMainWindow):
             2,
         )
 
+        settings_layout.addWidget(
+            QLabel("Exact speakers (0 = automatic)"), 7, 0
+        )
+        self.exact_speakers = QSpinBox()
+        self.exact_speakers.setRange(0, 100)
+        self.exact_speakers.setSpecialValueText("automatic")
+        self.exact_speakers.valueChanged.connect(
+            self._refresh_speaker_constraints
+        )
+        settings_layout.addWidget(self.exact_speakers, 7, 1)
+        settings_layout.addWidget(QLabel("Speaker range (min / max)"), 7, 2)
+        speaker_range = QHBoxLayout()
+        self.min_speakers = QSpinBox()
+        self.min_speakers.setRange(0, 100)
+        self.min_speakers.setSpecialValueText("auto")
+        self.max_speakers = QSpinBox()
+        self.max_speakers.setRange(0, 100)
+        self.max_speakers.setSpecialValueText("auto")
+        speaker_range.addWidget(self.min_speakers)
+        speaker_range.addWidget(self.max_speakers)
+        settings_layout.addLayout(speaker_range, 7, 3)
+
+        settings_layout.addWidget(QLabel("Clustering threshold"), 8, 0)
+        self.diarization_threshold = QDoubleSpinBox()
+        self.diarization_threshold.setRange(0.0, 2.0)
+        self.diarization_threshold.setDecimals(6)
+        self.diarization_threshold.setSingleStep(0.001)
+        self.diarization_threshold.setValue(0.704565)
+        settings_layout.addWidget(self.diarization_threshold, 8, 1)
+        settings_layout.addWidget(QLabel("Minimum cluster size"), 8, 2)
+        self.diarization_cluster_size = QSpinBox()
+        self.diarization_cluster_size.setRange(1, 20)
+        self.diarization_cluster_size.setValue(12)
+        settings_layout.addWidget(self.diarization_cluster_size, 8, 3)
+
+        settings_layout.addWidget(QLabel("Fill short speaker gaps (seconds)"), 9, 0)
+        self.diarization_min_duration_off = QDoubleSpinBox()
+        self.diarization_min_duration_off.setRange(0.0, 5.0)
+        self.diarization_min_duration_off.setDecimals(2)
+        self.diarization_min_duration_off.setSingleStep(0.05)
+        settings_layout.addWidget(self.diarization_min_duration_off, 9, 1)
+        settings_layout.addWidget(QLabel("Clustering method"), 9, 2)
+        self.diarization_method = QComboBox()
+        self.diarization_method.addItems(
+            ("average", "centroid", "complete", "median", "single", "ward", "weighted")
+        )
+        self.diarization_method.setCurrentText("centroid")
+        settings_layout.addWidget(self.diarization_method, 9, 3)
+
         settings_layout.addWidget(QLabel("Hugging Face token"), 2, 2)
         self.token = QLineEdit(self.token_value)
         self.token.setEchoMode(QLineEdit.Password)
@@ -587,7 +638,7 @@ class ReelSubsApp(QMainWindow):
         )
         self.model_access_accepted.setChecked(self.model_access_value)
         self.model_access_accepted.toggled.connect(self._save_model_access_acceptance)
-        self.model_access_accepted_label_row = 7
+        self.model_access_accepted_label_row = 10
         settings_layout.addWidget(
             self.model_access_accepted, self.model_access_accepted_label_row, 0, 1, 2
         )
@@ -597,7 +648,7 @@ class ReelSubsApp(QMainWindow):
                 "and speaker labels.",
                 object_name="hint",
             ),
-            8,
+            11,
             0,
             1,
             4,
@@ -658,6 +709,77 @@ class ReelSubsApp(QMainWindow):
         full_mode = self.mode_combo.currentText().strip().lower() == "full"
         self.token.setEnabled(full_mode)
         self.model_access_accepted.setEnabled(full_mode)
+        for name in (
+            "exact_speakers",
+            "min_speakers",
+            "max_speakers",
+            "diarization_threshold",
+            "diarization_cluster_size",
+            "diarization_min_duration_off",
+            "diarization_method",
+        ):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(full_mode)
+        self._refresh_speaker_constraints()
+
+    def _refresh_speaker_constraints(self) -> None:
+        exact = getattr(self, "exact_speakers", None)
+        full_mode = (
+            getattr(self, "mode_combo", None) is not None
+            and self.mode_combo.currentText().strip().lower() == "full"
+        )
+        exact_count = exact.value() if exact is not None else 0
+        range_enabled = full_mode and exact_count == 0
+        for name in ("min_speakers", "max_speakers"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setEnabled(range_enabled)
+
+    def _selected_diarization_settings(self) -> dict[str, Any]:
+        defaults = {
+            "num_speakers": None,
+            "min_speakers": None,
+            "max_speakers": None,
+            "clustering_threshold": 0.704565,
+            "clustering_min_cluster_size": 12,
+            "clustering_method": "centroid",
+            "min_duration_off": 0.0,
+        }
+
+        def optional_count(name: str) -> int | None:
+            widget = getattr(self, name, None)
+            value = widget.value() if widget is not None else 0
+            return value or None
+
+        threshold = getattr(self, "diarization_threshold", None)
+        cluster_size = getattr(self, "diarization_cluster_size", None)
+        duration = getattr(self, "diarization_min_duration_off", None)
+        method = getattr(self, "diarization_method", None)
+        exact_count = optional_count("exact_speakers")
+        return {
+            "num_speakers": exact_count,
+            "min_speakers": (
+                None if exact_count is not None else optional_count("min_speakers")
+            ),
+            "max_speakers": (
+                None if exact_count is not None else optional_count("max_speakers")
+            ),
+            "clustering_threshold": (
+                threshold.value() if threshold is not None else defaults["clustering_threshold"]
+            ),
+            "clustering_min_cluster_size": (
+                cluster_size.value()
+                if cluster_size is not None
+                else defaults["clustering_min_cluster_size"]
+            ),
+            "clustering_method": (
+                method.currentText() if method is not None else defaults["clustering_method"]
+            ),
+            "min_duration_off": (
+                duration.value() if duration is not None else defaults["min_duration_off"]
+            ),
+        }
 
     def _choose_input(self) -> None:
         self._add_media_paths(self._choose_media_files())
@@ -1099,6 +1221,13 @@ class ReelSubsApp(QMainWindow):
             QMessageBox.critical(self, "FFmpeg not found", str(error))
             return
 
+        workers = 2 if self.parallel_queue_mode.isChecked() else 1
+        diarization = ReelSubsApp._selected_diarization_settings(self)
+        try:
+            diarization = standard_pipeline.diarization_settings(diarization)
+        except ValueError as error:
+            QMessageBox.critical(self, "Invalid diarization settings", str(error))
+            return
         self.start_button.setEnabled(False)
         self.folder_button.setEnabled(False)
         self.cancel_event = threading.Event()
@@ -1108,10 +1237,28 @@ class ReelSubsApp(QMainWindow):
             cancel_button.setEnabled(True)
         self.progress.setRange(0, 0)
         self._write_log(f"Starting processing for {len(videos)} media file(s)…")
-        workers = 2 if self.parallel_queue_mode.isChecked() else 1
+        default_diarization = {
+            "num_speakers": None,
+            "min_speakers": None,
+            "max_speakers": None,
+            "clustering_threshold": 0.704565,
+            "clustering_min_cluster_size": 12,
+            "clustering_method": "centroid",
+            "min_duration_off": 0.0,
+        }
+        worker_args: tuple[Any, ...] = (
+            self,
+            list(zip(videos, outputs)),
+            token,
+            profile,
+            workers,
+            mode,
+        )
+        if diarization != default_diarization:
+            worker_args += (diarization,)
         threading.Thread(
             target=standard_pipeline.process_batch,
-            args=(self, list(zip(videos, outputs)), token, profile, workers, mode),
+            args=worker_args,
             daemon=True,
         ).start()
 
