@@ -2,6 +2,8 @@ import json
 import os
 import queue
 import tempfile
+import threading
+import time
 import types
 import urllib.error
 import unittest
@@ -13,6 +15,47 @@ import standard_pipeline as pipeline
 
 
 class StandardPipelineTests(unittest.TestCase):
+    def test_run_command_terminates_active_process_when_cancelled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cancel_event = threading.Event()
+            timer = threading.Timer(0.2, cancel_event.set)
+            timer.start()
+            started = time.monotonic()
+            try:
+                with self.assertRaisesRegex(
+                    pipeline.ProcessingCancelled, "Cancelled during test stage"
+                ):
+                    pipeline.run_command(
+                        [
+                            pipeline.sys.executable,
+                            "-c",
+                            "import time; time.sleep(30)",
+                        ],
+                        "test stage",
+                        Path(directory) / "command.log",
+                        cancel_event,
+                    )
+            finally:
+                timer.cancel()
+                timer.join()
+
+            self.assertLess(time.monotonic() - started, 5)
+
+    def test_run_command_does_not_start_after_cancellation(self):
+        cancel_event = threading.Event()
+        cancel_event.set()
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            pipeline.subprocess, "Popen"
+        ) as popen:
+            with self.assertRaises(pipeline.ProcessingCancelled):
+                pipeline.run_command(
+                    ["not-a-real-command"],
+                    "test stage",
+                    Path(directory) / "command.log",
+                    cancel_event,
+                )
+        popen.assert_not_called()
+
     def test_ffmpeg_falls_back_to_packaged_binary(self):
         with (
             patch.dict(os.environ, {}, clear=True),
@@ -388,12 +431,12 @@ class StandardPipelineTests(unittest.TestCase):
 
             def fail(command, **kwargs):
                 kwargs["stdout"].write("native library failed\n")
-                return SimpleNamespace(returncode=1)
+                return SimpleNamespace(poll=Mock(return_value=1), returncode=1)
 
             with (
                 patch.object(
                     pipeline.subprocess,
-                    "run",
+                    "Popen",
                     side_effect=fail,
                 ),
                 self.assertRaisesRegex(
@@ -813,6 +856,42 @@ class StandardPipelineTests(unittest.TestCase):
             check_ollama.assert_not_called()
             torchaudio_adapter.assert_not_called()
             self.assertTrue(output.exists())
+
+    def test_cancelled_batch_does_not_start_next_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            jobs = []
+            for stem in ("a", "b"):
+                video = root / f"{stem}.mp4"
+                video.touch()
+                jobs.append((video, video.with_suffix(".srt")))
+
+            events = queue.Queue()
+            cancel_event = threading.Event()
+            gui = SimpleNamespace(events=events, cancel_event=cancel_event)
+
+            def create_output(video, output, *args, **kwargs):
+                output.write_text("Approved subtitle", encoding="utf-8")
+                cancel_event.set()
+                return []
+
+            with (
+                patch.object(pipeline, "ffmpeg_executable", return_value="/ffmpeg"),
+                patch.object(
+                    pipeline, "whisperx_executable", return_value="/whisperx"
+                ),
+                patch.object(pipeline, "process", side_effect=create_output) as process,
+            ):
+                pipeline.process_batch(gui, jobs, "", "balanced", mode="source")
+
+            self.assertEqual(process.call_count, 1)
+            self.assertTrue(jobs[0][1].is_file())
+            self.assertFalse(jobs[1][1].exists())
+            for _ in range(4):
+                self.assertEqual(events.get_nowait()[0], "log")
+            final_kind, final_message = events.get_nowait()
+            self.assertEqual(final_kind, "cancelled")
+            self.assertIn("Approved 1 review draft(s)", final_message)
 
     def test_missing_whisperx_is_reported(self):
         with patch.dict(os.environ, {"REELSUB_WHISPERX": "/no/such/whisperx"}):
