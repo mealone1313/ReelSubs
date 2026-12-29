@@ -1,0 +1,74 @@
+{
+  "dataset": "CHiME-6",
+  "source": "https://huggingface.co/datasets/chimechallenge/chime6",
+  "revision": "efe5ac217c6d630ecd9cb94786baa8cd355cce4b",
+  "split": "eval",
+  "license": "CC BY 4.0",
+  "audio_format": "16 kHz mono PCM WAV, cropped from a Kinect-array channel",
+  "segments_timebase": "seconds relative to the start of each excerpt",
+  "samples": [
+    {
+      "file": "audio/chime6-overlap/chime6-eval-s01-overlap-01.wav",
+      "session": "S01",
+      "source_recording": "CHiME6/audio/eval/S01_U02.CH1.wav",
+      "source_start": "02:04:53.55",
+      "source_end": "02:05:08.62",
+      "duration_seconds": 15.07,
+      "segments": [
+        {"start": 0.00, "end": 2.91, "speaker": "P02", "text": "[laughs] Yeah. [laughs]"},
+        {"start": 0.18, "end": 5.68, "speaker": "P04", "text": "Oh yeah. You know that type of person when you type you're like hashtag dude yolo sloth."},
+        {"start": 0.25, "end": 12.19, "speaker": "P03", "text": "[laughs]"},
+        {"start": 2.79, "end": 14.61, "speaker": "P01", "text": "Dog. Yeah. [laughs]"},
+        {"start": 4.70, "end": 12.91, "speaker": "P02", "text": "Yolo. [laughs]"},
+        {"start": 5.71, "end": 14.02, "speaker": "P04", "text": "[laughs] Oops. Sorry. [laughs] Hey at least you guys aren't doing it. So"},
+        {"start": 14.23, "end": 15.07, "speaker": "P02", "text": "Yeah."}
+      ]
+    },
+    {
+      "file": "audio/chime6-overlap/chime6-eval-s21-overlap-02.wav",
+      "session": "S21",
+      "source_recording": "CHiME6/audio/eval/S21_U02.CH1.wav",
+      "source_start": "02:13:49.62",
+      "source_end": "02:14:02.72",
+      "duration_seconds": 13.10,
+      "segments": [
+        {"start": 0.00, "end": 2.12, "speaker": "P48", "text": "Oh, see, you you got"},
+        {"start": 2.12, "end": 3.94, "speaker": "P48", "text": "You got your dumplings back."},
+        {"start": 3.10, "end": 9.73, "speaker": "P46", "text": "[laughs]"},
+        {"start": 3.07, "end": 4.02, "speaker": "P45", "text": "[laughs]"},
+        {"start": 3.94, "end": 6.17, "speaker": "P48", "text": "Are you happy? You happy now?"},
+        {"start": 4.33, "end": 7.30, "speaker": "P45", "text": "[inaudible 2:13:53.96] but now I'm in the pudding game!"},
+        {"start": 5.86, "end": 8.80, "speaker": "P47", "text": "They're gonna be zero, cuz they're all minus six."},
+        {"start": 8.42, "end": 9.93, "speaker": "P45", "text": "I didn't wanna be in the pudding game."},
+        {"start": 9.73, "end": 13.10, "speaker": "P46", "text": "I know, but I got forced to and you got forced to."}
+      ]
+    },
+    {
+      "file": "audio/chime6-overlap/chime6-eval-s21-overlap-03.wav",
+      "session": "S21",
+      "source_recording": "CHiME6/audio/eval/S21_U02.CH1.wav",
+      "source_start": "01:58:21.81",
+      "source_end": "01:58:33.09",
+      "duration_seconds": 11.28,
+      "segments": [
+        {"start": 0.00, "end": 1.40, "speaker": "P46", "text": "Who who's the winner?"},
+        {"start": 0.36, "end": 1.47, "speaker": "P47", "text": "Why is that twenty eight?"},
+        {"start": 1.47, "end": 2.41, "speaker": "P47", "text": "You mean thirty eight?"},
+        {"start": 2.42, "end": 3.82, "speaker": "P45", "text": "Oh yeah, you're right. [laughs]"},
+        {"start": 2.97, "end": 4.11, "speaker": "P46", "text": "[laughs]"},
+        {"start": 2.98, "end": 6.33, "speaker": "P47", "text": "[laughs] [inaudible 1:58:26.35]"},
+        {"start": 3.84, "end": 7.08, "speaker": "P45", "text": "Now [inaudible 1:58:25.80] tw- twenty nine, yeah, thirty eight."},
+        {"start": 4.11, "end": 4.88, "speaker": "P46", "text": "See? [laughs]"},
+        {"start": 5.47, "end": 6.53, "speaker": "P48", "text": "We have to"},
+        {"start": 6.34, "end": 8.57, "speaker": "P46", "text": "Of course you did, this is your namesake."},
+        {"start": 6.88, "end": 8.25, "speaker": "P48", "text": "I got second place?"},
+        {"start": 7.95, "end": 8.70, "speaker": "P45", "text": "Yeah."},
+        {"start": 8.70, "end": 11.01, "speaker": "P47", "text": "[laughs]"},
+        {"start": 9.18, "end": 10.28, "speaker": "P48", "text": "I got second place?"},
+        {"start": 9.74, "end": 11.28, "speaker": "P46", "text": "Woo!"},
+        {"start": 10.02, "end": 10.61, "speaker": "P45", "text": "Yeah."},
+        {"start": 10.50, "end": 11.27, "speaker": "P48", "text": "Yay!"}
+      ]
+    }
+  ]
+}

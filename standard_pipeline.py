@@ -81,6 +81,15 @@ OLLAMA_BASE_BACKOFF_SECONDS = 2
 OLLAMA_CHUNK_SIZE = 80
 
 
+class ProcessingCancelled(RuntimeError):
+    """Raised when the user cancels the active processing queue."""
+
+
+def check_cancelled(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise ProcessingCancelled("Processing cancelled.")
+
+
 def ffmpeg_executable() -> str:
     configured = os.environ.get("REELSUB_FFMPEG")
     candidate = configured or shutil.which("ffmpeg")
@@ -227,15 +236,53 @@ def check_duration(segments: list[dict[str, Any]], duration: float) -> None:
         raise ValueError("Subtitle timestamp exceeds audio duration.")
 
 
-def run_command(command: list[str], stage: str, log_path: Path) -> None:
+def run_command(
+    command: list[str],
+    stage: str,
+    log_path: Path,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    check_cancelled(cancel_event)
     with log_path.open("x", encoding="utf-8") as log:
-        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, text=True)
-    if result.returncode:
+        process = subprocess.Popen(
+            command,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=os.name == "posix",
+        )
+        while process.poll() is None:
+            if cancel_event is None:
+                time.sleep(0.1)
+                continue
+            if cancel_event.wait(0.1):
+                if os.name == "posix":
+                    import signal
+
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    if os.name == "posix":
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        process.kill()
+                    process.wait()
+                raise ProcessingCancelled(f"Cancelled during {stage}.")
+    if process.returncode:
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
         details = "\n".join(lines[-20:]).strip()
         suffix = f"\nLast {stage} log lines:\n{details}" if details else ""
         raise RuntimeError(
-            f"{stage} failed (exit {result.returncode}); see {log_path}.{suffix}"
+            f"{stage} failed (exit {process.returncode}); see {log_path}.{suffix}"
         )
 
 
@@ -283,7 +330,13 @@ def demucs_command(clean_audio: Path, output_directory: Path) -> list[str]:
     ]
 
 
-def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: dict[str, Any]) -> tuple[list[dict[str, Any]], str, list[str]]:
+def transcribe(
+    vocals: Path,
+    work: Path,
+    log: Callable[[str], None],
+    settings: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[dict[str, Any]], str, list[str]]:
     cores, batch_size, threads = tuned_whisperx_settings(settings)
     log(f"WhisperX hardware tuning: cpu_cores={cores}, batch_size={batch_size}, threads={threads}.")
     executable = whisperx_executable()
@@ -306,7 +359,10 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
                    "--output_format", "json", "--output_dir", str(output)]
         if not align:
             command.append("--no_align")
-        run_command(command, "WhisperX", log_path)
+        if cancel_event is None:
+            run_command(command, "WhisperX", log_path)
+        else:
+            run_command(command, "WhisperX", log_path, cancel_event)
         data = json.loads(
             (output / f"{audio.stem}.json").read_text(encoding="utf-8")
         )
@@ -315,8 +371,11 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
             raise ValueError("WhisperX returned an invalid transcript.")
         return segments, log_path.read_text(encoding="utf-8")
 
+    check_cancelled(cancel_event)
     try:
         segments, text = run_whisperx(vocals, "whisperx")
+    except ProcessingCancelled:
+        raise
     except RuntimeError:
         first_log = (work / "whisperx.log").read_text(
             encoding="utf-8", errors="replace"
@@ -335,6 +394,7 @@ def transcribe(vocals: Path, work: Path, log: Callable[[str], None], settings: d
         segments, text = run_whisperx(
             vocals, "whisperx-retry", align=not alignment_unavailable
         )
+    check_cancelled(cancel_event)
     fallback = work / "denoised.wav"
     if not segments and fallback.is_file() and fallback != vocals:
         log(
@@ -539,6 +599,7 @@ def process(
     profile: str = "balanced",
     reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
     mode: str = "full",
+    cancel_event: threading.Event | None = None,
 ) -> list[str]:
     profile_name, settings = profile_settings(profile)
     mode_name, mode_config = mode_settings(mode)
@@ -548,24 +609,40 @@ def process(
         prefix=f"{output.stem}_reelsubs-"
     ) as directory:
         work = Path(directory)
+        check_cancelled(cancel_event)
         audio = work / "audio.wav"
         clean = work / "denoised.wav"
         log(f"Extracting audio: {video.name}")
-        run_command([ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
-                     "-i", str(video), "-vn", "-c:a", "pcm_s16le", "-ar", "44100",
-                     "-ac", "2", str(audio)], "FFmpeg extraction", work / "extract.log")
+        extraction = [ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+                      "-i", str(video), "-vn", "-c:a", "pcm_s16le", "-ar", "44100",
+                      "-ac", "2", str(audio)]
+        if cancel_event is None:
+            run_command(extraction, "FFmpeg extraction", work / "extract.log")
+        else:
+            run_command(extraction, "FFmpeg extraction", work / "extract.log", cancel_event)
+        check_cancelled(cancel_event)
         log(f"Applying '{profile_name}' processing profile.")
-        run_command([ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
-                     "-i", str(audio), "-af", settings["noise_filter"],
-                     "-c:a", "pcm_s16le", str(clean)], "Noise reduction", work / "denoise.log")
+        denoise = [ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
+                   "-i", str(audio), "-af", settings["noise_filter"],
+                   "-c:a", "pcm_s16le", str(clean)]
+        if cancel_event is None:
+            run_command(denoise, "Noise reduction", work / "denoise.log")
+        else:
+            run_command(denoise, "Noise reduction", work / "denoise.log", cancel_event)
+        check_cancelled(cancel_event)
         write_model_versions(work, mode_name)
         log(
             f"Output mode: {mode_name} ({mode_config['description']}); "
             f"profile: {profile_name}."
         )
         log(f"Separating audio with Demucs {DEMUC_MODEL}.")
-        run_command(demucs_command(clean, work / "separated"),
-                    "Demucs", work / "demucs.log")
+        if cancel_event is None:
+            run_command(demucs_command(clean, work / "separated"),
+                        "Demucs", work / "demucs.log")
+        else:
+            run_command(demucs_command(clean, work / "separated"),
+                        "Demucs", work / "demucs.log", cancel_event)
+        check_cancelled(cancel_event)
         stem_dir = work / "separated/htdemucs/denoised"
         for stem in ("vocals", "drums", "bass", "other"):
             if not (stem_dir / f"{stem}.wav").is_file() or (stem_dir / f"{stem}.wav").stat().st_size == 0:
@@ -582,6 +659,7 @@ def process(
             reviewer,
             video,
             mode_name,
+            cancel_event,
         )
 
 
@@ -590,10 +668,18 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
            settings: dict[str, Any],
            reviewer: Callable[[Path, Path, Path, Path, Path], bool] | None = None,
            video: Path | None = None,
-           mode: str = "full") -> list[str]:
+           mode: str = "full",
+           cancel_event: threading.Event | None = None) -> list[str]:
     mode_name, mode_config = mode_settings(mode)
     log(f"Transcribing and aligning source language with WhisperX {WHISPERX_MODEL}.")
-    segments, language, warnings = transcribe(vocals, work, log, settings)
+    check_cancelled(cancel_event)
+    if cancel_event is None:
+        segments, language, warnings = transcribe(vocals, work, log, settings)
+    else:
+        segments, language, warnings = transcribe(
+            vocals, work, log, settings, cancel_event
+        )
+    check_cancelled(cancel_event)
     for segment in segments:
         if not all(key in segment for key in ("start", "end", "text")):
             raise ValueError("WhisperX produced a segment without cue timing or text.")
@@ -603,6 +689,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
         if diarizer is None:
             raise RuntimeError("Full mode requires a configured pyannote diarizer.")
         annotation = diarizer(str(vocals))
+        check_cancelled(cancel_event)
         turns = [(float(turn.start), float(turn.end), label)
                  for turn, _, label in annotation.itertracks(yield_label=True)]
         with (work / "speaker_segments.json").open("x", encoding="utf-8") as f:
@@ -616,6 +703,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
     with (work / "source.srt").open("x", encoding="utf-8") as f:
         f.write(source)
     if mode_config["translate"]:
+        check_cancelled(cancel_event)
         log(f"Translating source cues from {language} to English with {QWEN_TRANSLATE_MODEL}.")
         translation_kwargs = {
             "temperature": settings["translation_temperature"],
@@ -628,17 +716,20 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
     else:
         log("Keeping detected source language; translation is disabled.")
         translated = source
+    check_cancelled(cancel_event)
     with (work / "translated.srt").open("x", encoding="utf-8") as f:
         f.write(translated)
     if settings["skip_polish"] or not mode_config["polish"]:
         log("Skipping polish stage for this output mode or profile.")
         polished = translated
     else:
+        check_cancelled(cancel_event)
         log(f"Polishing English subtitles with {QWEN_POLISH_MODEL}.")
         polish_kwargs = {"temperature": settings["polish_temperature"]}
         if not mode_config["speaker_labels"]:
             polish_kwargs["speaker_labels"] = False
         polished = polish_source(translated, work, **polish_kwargs)
+    check_cancelled(cancel_event)
     with (work / "final.srt").open("x", encoding="utf-8") as f:
         f.write(polished)
     parse_srt(polished)
@@ -657,6 +748,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
                    "speaker_labels": mode_config["speaker_labels"],
                    "translated_to_english": mode_config["translate"] and language != "en"}, f, indent=2)
     if reviewer is not None and video is not None:
+        check_cancelled(cancel_event)
         log(f"Waiting for approval of generated subtitles: {output}")
         approved = reviewer(
             video,
@@ -667,6 +759,7 @@ def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
         )
         if not approved:
             return warnings
+        check_cancelled(cancel_event)
         approved_text = (work / "final.srt").read_text(encoding="utf-8-sig")
         parse_srt(approved_text)
         final_text = approved_text
@@ -686,14 +779,18 @@ def process_batch(
     mode: str = "full",
 ) -> None:
     ollama_server: ollama_runtime.OllamaServer | None = None
+    cancel_event = getattr(gui, "cancel_event", None)
     try:
+        check_cancelled(cancel_event)
         profile_name, _ = profile_settings(profile)
         mode_name, mode_config = mode_settings(mode)
         ffmpeg_executable()
         whisperx_executable()
+        check_cancelled(cancel_event)
         if mode_config["translate"]:
             ollama_server = ollama_runtime.OllamaServer()
             ollama_server.__enter__()
+            check_cancelled(cancel_event)
             ready, reason = reelsubs_core.check_ollama()
             if not ready:
                 raise RuntimeError(f"Ollama/Qwen3 is required: {reason}")
@@ -752,15 +849,17 @@ def process_batch(
                 "completed": completed,
                 "approved": False,
                 "processing_mode": mode_name,
+                "cancel_event": cancel_event,
             }
             gui.events.put(("review_srt", request))
             completed.wait()
             return bool(request["approved"])
 
         def process_job(video: Path, output: Path) -> tuple[str, Path, list[str] | str]:
+            check_cancelled(cancel_event)
             if output.exists():
                 return "skipped", output, []
-            warnings = process(
+            arguments = (
                 video,
                 output,
                 diarizer_for_thread(),
@@ -769,12 +868,17 @@ def process_batch(
                 review_output,
                 mode_name,
             )
+            if cancel_event is None:
+                warnings = process(*arguments)
+            else:
+                warnings = process(*arguments, cancel_event=cancel_event)
             if not output.exists():
+                check_cancelled(cancel_event)
                 return "deleted", output, warnings
             return "completed", output, warnings
 
         failures = []
-        completed = skipped = deleted = 0
+        completed = skipped = deleted = cancelled = 0
         gui.events.put(("log", f"Processing profile: {profile_name}"))
         gui.events.put(
             ("log", f"Output mode: {mode_name} ({mode_config['description']})")
@@ -782,6 +886,8 @@ def process_batch(
         gui.events.put(("log", f"Queue workers: {requested_workers}"))
         if requested_workers == 1:
             for video, output in jobs:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 if output.exists():
                     gui.events.put(("log", f"Skipping existing file: {output}"))
                     skipped += 1
@@ -798,6 +904,10 @@ def process_batch(
                     )
                     for warning in warnings:
                         gui.events.put(("log", warning))
+                except ProcessingCancelled:
+                    cancelled += 1
+                    gui.events.put(("log", f"Cancelled processing: {video}"))
+                    break
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     failures.append(f"{video}: {type(error).__name__}: {error}")
                     gui.events.put(("log", f"Failed: {failures[-1]}"))
@@ -827,17 +937,29 @@ def process_batch(
                         )
                         for warning in warnings:
                             gui.events.put(("log", warning))
+                    except ProcessingCancelled:
+                        cancelled += 1
+                        gui.events.put(("log", f"Cancelled processing: {video}"))
                     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                         failures.append(f"{video}: {type(error).__name__}: {error}")
                         gui.events.put(("log", f"Failed: {failures[-1]}"))
+        was_cancelled = cancel_event is not None and cancel_event.is_set()
+        interrupted = (
+            f" {cancelled} active job(s) interrupted." if cancelled else ""
+        )
         message = (
+            f"{'Processing cancelled. ' if was_cancelled else ''}"
             f"Approved {completed} review draft(s); {skipped} skipped; "
-            f"{deleted} deleted."
+            f"{deleted} deleted.{interrupted}"
         )
         if failures:
             gui.events.put(("error", message + "\n" + "\n".join(failures)))
+        elif was_cancelled:
+            gui.events.put(("cancelled", message))
         else:
             gui.events.put(("done", message))
+    except ProcessingCancelled:
+        gui.events.put(("cancelled", "Processing cancelled."))
     except Exception as error:
         gui.events.put(("error", f"Standard pipeline failed: {type(error).__name__}: {error}"))
     finally:

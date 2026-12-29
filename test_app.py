@@ -252,6 +252,37 @@ class SubtitleHelpersTests(unittest.TestCase):
                 ),
             )
 
+    def test_cancel_processing_signals_worker_and_disables_button(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.cancel_event = threading.Event()
+        app.cancel_button = Mock()
+        app._write_log = Mock()
+
+        ReelSubsApp._cancel_processing(app)
+
+        self.assertTrue(app.cancel_event.is_set())
+        app.cancel_button.setText.assert_called_once_with("Stopping…")
+        app.cancel_button.setEnabled.assert_called_once_with(False)
+        app._write_log.assert_called_once()
+
+    def test_cancelled_review_request_does_not_open_dialog(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        request = {
+            "cancel_event": threading.Event(),
+            "completed": threading.Event(),
+        }
+        request["cancel_event"].set()
+
+        with patch.object(app, "_show_srt_approval_dialog") as approval_dialog:
+            ReelSubsApp._review_srt_request(app, request)
+
+        approval_dialog.assert_not_called()
+        self.assertTrue(request["completed"].is_set())
+
     def test_source_mode_does_not_require_hugging_face_access(self):
         with TemporaryDirectory() as directory:
             video = Path(directory) / "clip.mp4"

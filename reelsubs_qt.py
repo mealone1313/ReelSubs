@@ -171,6 +171,7 @@ class ReelSubsApp(QMainWindow):
 
         super().__init__(parent)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self.cancel_event: threading.Event | None = None
         self.video_paths: list[Path] = []
         self.output_directory = ""
         self.colors = reelsubs_core.LIGHT_COLORS
@@ -609,7 +610,18 @@ class ReelSubsApp(QMainWindow):
         activity = self._card()
         activity_layout = QVBoxLayout(activity)
         activity_layout.setContentsMargins(12, 12, 12, 12)
-        activity_layout.addWidget(self._label("03 / ACTIVITY", object_name="section"))
+        activity_header = QHBoxLayout()
+        activity_header.addWidget(
+            self._label("03 / ACTIVITY", object_name="section")
+        )
+        activity_header.addStretch(1)
+        self.cancel_button = QPushButton("Cancel queue")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(
+            lambda _checked=False: self._cancel_processing()
+        )
+        activity_header.addWidget(self.cancel_button)
+        activity_layout.addLayout(activity_header)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMinimumHeight(80)
@@ -817,7 +829,11 @@ class ReelSubsApp(QMainWindow):
             self.model_access_accepted.blockSignals(False)
 
     def _show_srt_approval_dialog(
-        self, output: Path, source: Path, candidate: Path
+        self,
+        output: Path,
+        source: Path,
+        candidate: Path,
+        cancel_event: threading.Event | None = None,
     ) -> bool:
 
         dialog = QDialog(self)
@@ -877,6 +893,7 @@ class ReelSubsApp(QMainWindow):
         verify_button = QPushButton("Subtitles verified — continue")
         verify_button.setObjectName("accent")
         discard_button = QPushButton("Discard")
+        cancel_queue_button = QPushButton("Cancel queue")
 
         def ask_for_approval() -> None:
             if not refresh_previews():
@@ -912,9 +929,17 @@ class ReelSubsApp(QMainWindow):
 
         verify_button.clicked.connect(ask_for_approval)
         discard_button.clicked.connect(dialog.reject)
+
+        def cancel_queue() -> None:
+            if cancel_event is not None:
+                cancel_event.set()
+            dialog.reject()
+
+        cancel_queue_button.clicked.connect(cancel_queue)
         actions.addWidget(reload_button)
         actions.addWidget(verify_button)
         actions.addWidget(discard_button)
+        actions.addWidget(cancel_queue_button)
         content_layout.addLayout(actions)
         layout.addWidget(content)
         dialog.exec()
@@ -944,12 +969,27 @@ class ReelSubsApp(QMainWindow):
     def _review_srt_request(self, request: dict[str, Any]) -> None:
 
         try:
+            cancel_event = request.get("cancel_event")
+            if cancel_event is not None and cancel_event.is_set():
+                return
             output = Path(request["output"])
             source = Path(request["source_srt"])
             candidate = Path(request["english_srt"])
-            approved = self._show_srt_approval_dialog(output, source, candidate)
+            if cancel_event is None:
+                approved = self._show_srt_approval_dialog(
+                    output, source, candidate
+                )
+            else:
+                approved = self._show_srt_approval_dialog(
+                    output, source, candidate, cancel_event
+                )
             request["approved"] = approved
             if not approved:
+                if cancel_event is not None and cancel_event.is_set():
+                    self._write_log(
+                        "Queue cancellation requested during subtitle review."
+                    )
+                    return
                 self._write_log(
                     f"Deletion approved for generated subtitles: {output}"
                 )
@@ -1061,6 +1101,11 @@ class ReelSubsApp(QMainWindow):
 
         self.start_button.setEnabled(False)
         self.folder_button.setEnabled(False)
+        self.cancel_event = threading.Event()
+        cancel_button = getattr(self, "cancel_button", None)
+        if cancel_button is not None:
+            cancel_button.setText("Cancel queue")
+            cancel_button.setEnabled(True)
         self.progress.setRange(0, 0)
         self._write_log(f"Starting processing for {len(videos)} media file(s)…")
         workers = 2 if self.parallel_queue_mode.isChecked() else 1
@@ -1069,6 +1114,19 @@ class ReelSubsApp(QMainWindow):
             args=(self, list(zip(videos, outputs)), token, profile, workers, mode),
             daemon=True,
         ).start()
+
+    def _cancel_processing(self) -> None:
+        cancel_event = getattr(self, "cancel_event", None)
+        if cancel_event is None or cancel_event.is_set():
+            return
+        cancel_event.set()
+        cancel_button = getattr(self, "cancel_button", None)
+        if cancel_button is not None:
+            cancel_button.setText("Stopping…")
+            cancel_button.setEnabled(False)
+        self._write_log(
+            "Cancellation requested. The active model step may finish before stopping."
+        )
 
     def _write_log(self, text: str) -> None:
         self.log.appendPlainText(text)
@@ -1079,18 +1137,27 @@ class ReelSubsApp(QMainWindow):
             while True:
                 kind, message = self.events.get_nowait()
                 if kind == "review_srt":
+                    message["cancel_event"] = getattr(self, "cancel_event", None)
                     self._review_srt_request(message)
                     continue
                 self._write_log(str(message))
-                if kind in ("done", "error"):
+                if kind in ("done", "error", "cancelled"):
                     self.progress.setRange(0, 1)
                     self.progress.setValue(0)
                     self.start_button.setEnabled(True)
                     self.folder_button.setEnabled(True)
+                    cancel_button = getattr(self, "cancel_button", None)
+                    if cancel_button is not None:
+                        cancel_button.setText("Cancel queue")
+                        cancel_button.setEnabled(False)
+                    self.cancel_event = None
                     if kind == "done":
                         QMessageBox.information(self, "Complete", str(message))
                     else:
-                        QMessageBox.critical(self, "Processing failed", str(message))
+                        if kind == "error":
+                            QMessageBox.critical(
+                                self, "Processing failed", str(message)
+                            )
         except queue.Empty:
             pass
 
