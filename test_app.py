@@ -127,6 +127,60 @@ class SubtitleHelpersTests(unittest.TestCase):
         turns = [(0.0, 1.0, "SPEAKER_00"), (0.5, 2.0, "SPEAKER_01")]
         self.assertEqual(speaker_for_segment(0.6, 1.4, turns), "SPEAKER_01")
 
+    def test_speaker_for_segment_sums_noncontiguous_turn_overlap(self):
+        turns = [
+            (0.0, 0.6, "SPEAKER_00"),
+            (0.6, 1.4, "SPEAKER_01"),
+            (1.4, 2.0, "SPEAKER_00"),
+        ]
+        self.assertEqual(speaker_for_segment(0.0, 2.0, turns), "SPEAKER_00")
+
+    def test_build_srt_splits_aligned_segment_at_speaker_changes(self):
+        result = build_srt(
+            [
+                {
+                    "start": 0.0,
+                    "end": 3.0,
+                    "text": "Hello there. Hi back.",
+                    "words": [
+                        {"word": " Hello", "start": 0.0, "end": 0.5},
+                        {"word": " there.", "start": 0.5, "end": 1.5},
+                        {"word": " Hi", "start": 1.5, "end": 2.0},
+                        {"word": " back.", "start": 2.0, "end": 3.0},
+                    ],
+                }
+            ],
+            [
+                (0.0, 1.5, "SPEAKER_00"),
+                (1.5, 3.0, "SPEAKER_01"),
+            ],
+        )
+        self.assertEqual(
+            result,
+            "1\n00:00:00,000 --> 00:00:01,500\n[Speaker 1] Hello there.\n\n"
+            "2\n00:00:01,500 --> 00:00:03,000\n[Speaker 2] Hi back.\n",
+        )
+
+    def test_build_srt_does_not_split_segment_with_unaligned_words(self):
+        result = build_srt(
+            [
+                {
+                    "start": 0.0,
+                    "end": 2.0,
+                    "text": "Hello back.",
+                    "words": [
+                        {"word": "Hello", "start": 0.0, "end": 1.0},
+                        {"word": "back."},
+                    ],
+                }
+            ],
+            [(0.0, 2.0, "SPEAKER_00")],
+        )
+        self.assertEqual(
+            result,
+            "1\n00:00:00,000 --> 00:00:02,000\n[Speaker 1] Hello back.\n",
+        )
+
     def test_build_srt_formats_transcript_and_unknown_speaker(self):
         result = build_srt(
             [{"start": 1.0, "end": 2.5, "text": " Hello there. "}],
@@ -980,6 +1034,52 @@ class InterfaceTests(unittest.TestCase):
             ),
             ("full", "english", "source"),
         )
+
+    def test_diarization_controls_default_to_published_configuration(self):
+        settings = self.app._selected_diarization_settings()
+        self.assertIsNone(settings["num_speakers"])
+        self.assertIsNone(settings["min_speakers"])
+        self.assertIsNone(settings["max_speakers"])
+        self.assertAlmostEqual(settings["clustering_threshold"], 0.704565)
+        self.assertEqual(settings["clustering_min_cluster_size"], 12)
+        self.assertEqual(settings["clustering_method"], "centroid")
+        self.assertEqual(settings["min_duration_off"], 0.0)
+
+    def test_exact_speaker_count_disables_range_controls(self):
+        self.app.exact_speakers.setValue(2)
+        self.app.min_speakers.setValue(3)
+        self.assertFalse(self.app.min_speakers.isEnabled())
+        self.assertFalse(self.app.max_speakers.isEnabled())
+        self.assertEqual(self.app._selected_diarization_settings()["min_speakers"], None)
+        self.app.exact_speakers.setValue(0)
+        self.assertTrue(self.app.min_speakers.isEnabled())
+        self.assertTrue(self.app.max_speakers.isEnabled())
+
+    def test_invalid_speaker_range_does_not_start_processing(self):
+        with TemporaryDirectory() as directory:
+            video = Path(directory) / "clip.mp4"
+            video.touch()
+            self.app.video_paths = [video]
+            self.app.min_speakers.setValue(3)
+            self.app.max_speakers.setValue(2)
+            self.app.token.setText("token")
+            self.app.model_access_accepted.setChecked(True)
+            with (
+                patch(
+                    "standard_pipeline.ffmpeg_executable",
+                    return_value="/usr/bin/ffmpeg",
+                ),
+                patch("reelsubs_qt.threading.Thread") as thread,
+                patch("reelsubs_qt.QMessageBox.critical") as critical,
+            ):
+                self.app._start()
+            critical.assert_called_once_with(
+                self.app,
+                "Invalid diarization settings",
+                "Minimum speakers cannot exceed maximum speakers.",
+            )
+            thread.assert_not_called()
+            self.assertTrue(self.app.start_button.isEnabled())
 
     def test_dark_mode_toggle_updates_theme_and_native_controls(self):
         self.assertIs(self.app.colors, LIGHT_COLORS)

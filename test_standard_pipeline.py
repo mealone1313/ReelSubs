@@ -56,6 +56,84 @@ class StandardPipelineTests(unittest.TestCase):
                 )
         popen.assert_not_called()
 
+    def test_diarization_settings_validate_counts_and_ranges(self):
+        settings = pipeline.diarization_settings(
+            {
+                "num_speakers": 2,
+                "clustering_threshold": 0.8,
+                "clustering_min_cluster_size": 8,
+                "clustering_method": "average",
+                "min_duration_off": 0.25,
+            }
+        )
+        self.assertEqual(settings["num_speakers"], 2)
+        self.assertEqual(settings["clustering_method"], "average")
+        with self.assertRaisesRegex(ValueError, "exact speaker count"):
+            pipeline.diarization_settings(
+                {"num_speakers": 2, "min_speakers": 1}
+            )
+        with self.assertRaisesRegex(ValueError, "Minimum speakers"):
+            pipeline.diarization_settings(
+                {"min_speakers": 3, "max_speakers": 2}
+            )
+
+    def test_finish_passes_speaker_constraints_and_reports_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            vocals = work / "vocals.wav"
+            vocals.touch()
+            output = work / "video.srt"
+            (work / "audio.wav").touch()
+            diarizer = Mock(
+                return_value=SimpleNamespace(
+                    itertracks=Mock(
+                        return_value=[
+                            (SimpleNamespace(start=0, end=4), None, "SPEAKER_00")
+                        ]
+                    )
+                )
+            )
+            tuning = {
+                "num_speakers": 2,
+                "clustering_threshold": 0.6,
+                "clustering_min_cluster_size": 10,
+                "clustering_method": "average",
+                "min_duration_off": 0.2,
+            }
+            with (
+                patch.object(pipeline, "audio_duration", return_value=5.0),
+                patch.object(
+                    pipeline,
+                    "transcribe",
+                    return_value=(
+                        [{"start": 1.0, "end": 3.0, "text": "Hello."}],
+                        "en",
+                        [],
+                    ),
+                ),
+                patch.object(
+                    pipeline, "polish_source",
+                    return_value="1\n00:00:01,000 --> 00:00:03,000\n[Speaker 1] Hello.\n",
+                ),
+            ):
+                pipeline.finish(
+                    vocals,
+                    work,
+                    output,
+                    diarizer,
+                    lambda _: None,
+                    "balanced",
+                    pipeline.PROCESSING_PROFILES["balanced"],
+                    mode="full",
+                    diarization=tuning,
+                )
+            diarizer.assert_called_once_with(str(vocals), num_speakers=2)
+            report = json.loads(
+                (work / "quality_report.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["diarization"]["num_speakers"], 2)
+            self.assertEqual(report["diarization"]["clustering_method"], "average")
+
     def test_ffmpeg_falls_back_to_packaged_binary(self):
         with (
             patch.dict(os.environ, {}, clear=True),
@@ -948,11 +1026,12 @@ class StandardPipelineTests(unittest.TestCase):
             gui = SimpleNamespace(events=events)
 
             fake_audio = types.ModuleType("pyannote.audio")
+            loaded_pipeline = Mock()
 
             class FakePipeline:
                 @staticmethod
                 def from_pretrained(*args, **kwargs):
-                    return object()
+                    return loaded_pipeline
 
             fake_audio.Pipeline = FakePipeline
             fake_root = types.ModuleType("pyannote")
@@ -960,6 +1039,7 @@ class StandardPipelineTests(unittest.TestCase):
 
             def create_output(video, output, *args, **kwargs):
                 output.write_text("Approved subtitle", encoding="utf-8")
+                self.assertEqual(args[-1]["clustering_threshold"], 0.6)
                 return []
 
             with (
@@ -976,7 +1056,29 @@ class StandardPipelineTests(unittest.TestCase):
                 patch.object(pipeline.reelsubs_core, "ensure_pyannote_checkpoint_compatibility"),
                 patch.object(pipeline, "process", side_effect=create_output),
             ):
-                pipeline.process_batch(gui, jobs, "token", "balanced", max_workers=2)
+                pipeline.process_batch(
+                    gui,
+                    jobs,
+                    "token",
+                    "balanced",
+                    max_workers=2,
+                    diarization={
+                        "num_speakers": 2,
+                        "clustering_threshold": 0.6,
+                    },
+                )
+
+            self.assertEqual(loaded_pipeline.instantiate.call_count, 2)
+            loaded_pipeline.instantiate.assert_called_with(
+                {
+                    "segmentation": {"min_duration_off": 0.0},
+                    "clustering": {
+                        "method": "centroid",
+                        "min_cluster_size": 12,
+                        "threshold": 0.6,
+                    },
+                }
+            )
 
             messages = []
             done_message = ""
@@ -987,6 +1089,7 @@ class StandardPipelineTests(unittest.TestCase):
                     done_message = message
 
             self.assertTrue(any("Queue workers: 2" in message for message in messages))
+            self.assertTrue(any("num_speakers=2" in message for message in messages))
             self.assertIn(
                 "Approved 2 review draft(s); 0 skipped; 0 deleted.", done_message
             )
