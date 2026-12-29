@@ -1,0 +1,59 @@
+# Changelog
+
+ReelSubs follows semantic versioning for user-facing releases. Tags use the
+`vMAJOR.MINOR.PATCH` form.
+
+## 1.2.0 - unreleased
+
+### Added
+
+- Configurable exact speaker counts, speaker ranges, clustering thresholds,
+  cluster sizes, methods, and short-gap handling for pyannote diarization.
+- Word-level speaker attribution that splits aligned subtitle cues at speaker
+  transitions.
+- Queue cancellation that stops active subprocesses and prevents later jobs
+  from starting.
+- New SVG and optimized PNG desktop icons.
+- Small, attributed test audio fixtures for Common Voice and CHiME-6 scenarios.
+- Complete Python test discovery in CI and focused packaging regression tests.
+
+### Fixed
+
+- Desktop release tag validation now exits correctly for both matching and
+  mismatching tags.
+- AppImage CPU Torch and Torchaudio dependency versions are aligned.
+- Installer and packaged builds include ReelSubs license and responsible-use
+  documentation.
+- Python 3.11+ requirements are checked consistently by source and USB
+  installers.
+- The USB AppImage downloader no longer assumes a user-specific mount path.
+
+### Changed
+
+- Package metadata now identifies the project as `reelsubs` and includes
+  licensing, authorship, classifiers, and project links.
+- AppImage and desktop build workflows validate normal main and pull-request
+  changes before a release is published.
+
+## 1.1.3 - 2026-12-26
+
+- Unified release version metadata.
+- Added release and desktop packaging improvements.
+- Supported Apple Silicon desktop archives and portable USB workflows.
+
+## 1.1.2 - 2026-12-26
+
+- Refined AppImage and desktop release assets.
+
+## 1.1.1 - 2026-12-26
+
+- Added release packaging fixes and workflow validation.
+
+## 1.1.0 - 2026-12-26
+
+- Added the portable Linux and managed-runtime workflows.
+
+## 1.0.0 - 2026-12-03
+
+- Initial public release of the ReelSubs desktop transcription and subtitle
+  workflow.

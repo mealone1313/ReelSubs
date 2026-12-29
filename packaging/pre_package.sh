@@ -38,3 +38,7 @@ done < <(
 )
 cp "$PROJECT_DIR/packaging/THIRD_PARTY_NOTICES.md" \
     "$APPDIR/usr/share/licenses/ReelSubs/THIRD_PARTY_NOTICES.md"
+install -D -m 644 "$PROJECT_DIR/LICENSE" \
+    "$APPDIR/usr/share/licenses/ReelSubs/LICENSE"
+install -D -m 644 "$PROJECT_DIR/RESPONSIBLE_AI.md" \
+    "$APPDIR/usr/share/licenses/ReelSubs/RESPONSIBLE_AI.md"

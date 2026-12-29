@@ -6,7 +6,7 @@ usage() {
 Usage: download-appimage-to-usb.sh [APPIMAGE_URL] [USB_DIRECTORY]
 
 Download the latest ReelSubs x86-64 AppImage release to a writable USB
-directory. The default USB directory is /run/media/j-dawg/onn_usb. If
+directory. Set USB_DIRECTORY explicitly, or provide REELSUB_USB_DIR. If
 APPIMAGE_URL is supplied, download that exact file instead.
 EOF
 }
@@ -17,7 +17,7 @@ if [[ $# -gt 2 ]]; then
 fi
 
 APPIMAGE_URL="${1:-${REELSUB_APPIMAGE_URL:-}}"
-USB_DIR="${2:-/run/media/j-dawg/onn_usb}"
+USB_DIR="${2:-${REELSUB_USB_DIR:-}}"
 API_URL="https://api.github.com/repos/mealone1313/ReelSubs/releases/latest"
 
 command -v curl >/dev/null 2>&1 || {
@@ -27,6 +27,11 @@ command -v curl >/dev/null 2>&1 || {
 command -v python3 >/dev/null 2>&1 || {
     printf 'python3 is required to read GitHub release metadata.\n' >&2
     exit 1
+}
+[[ -n "$USB_DIR" ]] || {
+    usage >&2
+    printf '\nSet USB_DIRECTORY or REELSUB_USB_DIR to the destination directory.\n' >&2
+    exit 2
 }
 [[ -d "$USB_DIR" ]] || {
     printf 'USB directory does not exist: %s\n' "$USB_DIR" >&2

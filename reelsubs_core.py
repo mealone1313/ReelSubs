@@ -17,7 +17,7 @@ from typing import Any
 
 import ollama_runtime
 
-__version__ = "1.1.3"
+__version__ = "1.2.0"
 
 SRT_TIMESTAMP_PATTERN = re.compile(
     r"^\d{2}:\d{2}:\d{2},\d{3}\s-->\s\d{2}:\d{2}:\d{2},\d{3}$"

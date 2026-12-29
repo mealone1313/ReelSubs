@@ -14,6 +14,8 @@ preflight() {
         fail "ReelSubs USB currently supports Linux only."
     command -v "$PYTHON" >/dev/null 2>&1 ||
         fail "Python 3 was not found. Install Python 3 and try again."
+    "$PYTHON" -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' ||
+        fail "ReelSubs requires Python 3.11 or newer."
     command -v ffmpeg >/dev/null 2>&1 ||
         fail "FFmpeg is missing. Install it with your Linux distribution's package manager."
     [[ -f "$USB_DIR/requirements.txt" ]] ||

@@ -29,6 +29,8 @@ preflight() {
     fi
     command -v python3 >/dev/null 2>&1 ||
         fail "python3 is required before installation can continue."
+    python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' ||
+        fail "ReelSubs requires Python 3.11 or newer."
 
     local required_files=(
         reelsubs_core.py
@@ -39,6 +41,12 @@ preflight() {
         requirements.txt
         requirements-whisperx.txt
         icons/reelsubs.png
+        README.md
+        CHANGELOG.md
+        SUPPORT.md
+        LICENSE
+        RESPONSIBLE_AI.md
+        packaging/THIRD_PARTY_NOTICES.md
     )
     for relative_path in "${required_files[@]}"; do
         [[ -f "$SCRIPT_DIR/$relative_path" ]] ||
@@ -68,7 +76,13 @@ mkdir -p "$PROJECT_DIR"
 cp "$SCRIPT_DIR/ollama_runtime.py" "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
     "$SCRIPT_DIR/setup_wizard.py" "$SCRIPT_DIR/standard_pipeline.py" \
     "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" \
+    "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/CHANGELOG.md" \
+    "$SCRIPT_DIR/SUPPORT.md" "$SCRIPT_DIR/LICENSE" \
+    "$SCRIPT_DIR/RESPONSIBLE_AI.md" \
     "$PROJECT_DIR/"
+install -d -m 755 "$PROJECT_DIR/packaging"
+install -m 644 "$SCRIPT_DIR/packaging/THIRD_PARTY_NOTICES.md" \
+    "$PROJECT_DIR/packaging/THIRD_PARTY_NOTICES.md"
 install -d -m 755 "$PROJECT_DIR/icons"
 install -m 644 "$SCRIPT_DIR/icons/reelsubs.png" "$PROJECT_DIR/icons/reelsubs.png"
 
