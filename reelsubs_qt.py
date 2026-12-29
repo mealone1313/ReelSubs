@@ -395,6 +395,7 @@ class ReelSubsApp(QMainWindow):
             self.token.text(),
             reelsubs_core.is_model_access_accepted(),
             self,
+            mode=self.mode_combo.currentText().strip().lower(),
         )
         dialog.exec()
         self.token.setText(dialog.token_value)

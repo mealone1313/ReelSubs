@@ -47,6 +47,60 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Missing Python package: zstandard", errors)
         self.assertNotIn("Missing command: ollama", errors)
 
+    def test_source_mode_preflight_does_not_require_diarization_packages(self):
+        with (
+            patch(
+                "setup_wizard._module_available",
+                side_effect=lambda name: name
+                not in {"pyannote.audio", "huggingface_hub"},
+            ),
+            patch(
+                "standard_pipeline.ffmpeg_executable",
+                return_value="/usr/bin/ffmpeg",
+            ),
+            patch(
+                "standard_pipeline.whisperx_executable",
+                return_value="/usr/bin/whisperx",
+            ),
+        ):
+            errors = setup_wizard._download_prerequisite_errors("source")
+
+        self.assertEqual(errors, [])
+
+    def test_source_mode_status_omits_pyannote_and_qwen_requirements(self):
+        with (
+            patch(
+                "setup_wizard._module_available",
+                return_value=True,
+            ),
+            patch("setup_wizard._available_memory_gib", return_value=8.0),
+            patch("setup_wizard._free_space_gib", return_value=20.0),
+            patch(
+                "setup_wizard.model_cache_status",
+                return_value=[
+                    "Cached — WhisperX large-v3",
+                    "Cached — Demucs htdemucs",
+                ],
+            ) as cache_status,
+            patch(
+                "ollama_runtime.runtime_status",
+            ) as ollama_status,
+            patch(
+                "standard_pipeline.ffmpeg_executable",
+                return_value="/usr/bin/ffmpeg",
+            ),
+            patch(
+                "standard_pipeline.whisperx_executable",
+                return_value="/usr/bin/whisperx",
+            ),
+        ):
+            status = setup_wizard.runtime_status("source")
+
+        cache_status.assert_called_once_with("source")
+        ollama_status.assert_not_called()
+        self.assertFalse(any("pyannote" in line for line in status))
+        self.assertFalse(any("qwen3" in line for line in status))
+
     def test_runtime_status_reports_dependencies_hardware_and_cache_space(self):
         with (
             patch(
@@ -187,6 +241,27 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Needs download — pyannote segmentation", status)
         self.assertIn("Cached — Demucs htdemucs", status)
         self.assertIn("Cached — qwen3:8b", status)
+
+    def test_source_mode_cache_status_only_reports_required_models(self):
+        with (
+            patch(
+                "setup_wizard._cache_homes",
+                return_value=(Path("/missing/hf"), Path("/missing/torch")),
+            ),
+            patch(
+                "setup_wizard._hugging_face_repository_cached",
+                return_value=False,
+            ) as repository_cached,
+            patch.object(ollama_runtime, "model_cached") as ollama_cached,
+        ):
+            status = setup_wizard.model_cache_status("source")
+
+        repository_cached.assert_called_once_with(
+            setup_wizard.MODEL_REPOSITORIES[0], Path("/missing/hf")
+        )
+        ollama_cached.assert_not_called()
+        self.assertFalse(any("pyannote" in line for line in status))
+        self.assertFalse(any("qwen3" in line for line in status))
 
     def test_hugging_face_cache_check_uses_local_snapshot_validation(self):
         with TemporaryDirectory() as directory:
