@@ -25,6 +25,9 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     requirements.txt \
     requirements-whisperx.txt \
     README.md \
+    CHANGELOG.md \
+    CONTRIBUTING.md \
+    SUPPORT.md \
     RESPONSIBLE_AI.md \
     pyproject.toml \
     packaging/AppRun \

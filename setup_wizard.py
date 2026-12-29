@@ -115,43 +115,50 @@ def _demucs_model_cached(torch_hub: Path) -> bool:
     return (torch_hub / "checkpoints" / DEMUCS_WEIGHT_FILENAME).is_file()
 
 
-def model_cache_status() -> list[str]:
+def model_cache_status(mode: str = "full") -> list[str]:
     hf_hub_cache, torch_hub = _cache_homes()
     labels = (
         ("WhisperX large-v3", MODEL_REPOSITORIES[0]),
         ("pyannote speaker diarization", MODEL_REPOSITORIES[1]),
         ("pyannote segmentation", MODEL_REPOSITORIES[2]),
     )
+    required_labels = labels if mode == "full" else labels[:1]
     lines = [
         (
             f"{'Cached' if _hugging_face_repository_cached(repository, hf_hub_cache) else 'Needs download'}"
             f" — {label}"
         )
-        for label, repository in labels
+        for label, repository in required_labels
     ]
     lines.append(
         f"{'Cached' if _demucs_model_cached(torch_hub) else 'Needs download'}"
         " — Demucs htdemucs"
     )
-    ollama_cached = ollama_runtime.model_cached()
-    lines.append(
-        (
-            f"{'Cached' if ollama_cached else 'Needs download'} — "
-            f"{reelsubs_core.OLLAMA_MODEL}"
+    if mode != "source":
+        ollama_cached = ollama_runtime.model_cached()
+        lines.append(
+            (
+                f"{'Cached' if ollama_cached else 'Needs download'} — "
+                f"{reelsubs_core.OLLAMA_MODEL}"
+            )
         )
-    )
     return lines
 
 
-def runtime_status() -> list[str]:
+def runtime_status(mode: str = "full") -> list[str]:
     import standard_pipeline
 
     checks = [
         ("PyTorch", _module_available("torch")),
         ("Demucs", _module_available("demucs")),
-        ("pyannote.audio", _module_available("pyannote.audio")),
-        ("Hugging Face Hub", _module_available("huggingface_hub")),
     ]
+    if mode == "full":
+        checks.extend(
+            (
+                ("pyannote.audio", _module_available("pyannote.audio")),
+                ("Hugging Face Hub", _module_available("huggingface_hub")),
+            )
+        )
     try:
         standard_pipeline.whisperx_executable()
         whisperx = True
@@ -169,7 +176,8 @@ def runtime_status() -> list[str]:
     ]
     lines.append(f"{'Ready' if whisperx else 'Missing'} — WhisperX")
     lines.append(f"{'Ready' if ffmpeg else 'Missing'} — FFmpeg")
-    lines.append(ollama_runtime.runtime_status())
+    if mode != "source":
+        lines.append(ollama_runtime.runtime_status())
     lines.append(f"CPU threads: {os.cpu_count() or 'unknown'}")
     memory = _available_memory_gib()
     if memory is None:
@@ -188,11 +196,11 @@ def runtime_status() -> list[str]:
             f"{label} free space: {free:.1f} GiB" if free is not None
             else f"{label} free space: unavailable"
         )
-    lines.extend(model_cache_status())
+    lines.extend(model_cache_status(mode))
     return lines
 
 
-def _download_prerequisite_errors() -> list[str]:
+def _download_prerequisite_errors(mode: str = "full") -> list[str]:
     import standard_pipeline
 
     errors: list[str] = []
@@ -200,17 +208,12 @@ def _download_prerequisite_errors() -> list[str]:
         standard_pipeline.ffmpeg_executable()
     except RuntimeError as error:
         errors.append(f"FFmpeg is unavailable: {error}")
+    packages = ["imageio_ffmpeg", "torch", "demucs", "tqdm", "zstandard"]
+    if mode == "full":
+        packages.extend(("pyannote.audio", "huggingface_hub"))
     errors.extend(
         f"Missing Python package: {name}"
-        for name in (
-            "imageio_ffmpeg",
-            "torch",
-            "demucs",
-            "pyannote.audio",
-            "huggingface_hub",
-            "tqdm",
-            "zstandard",
-        )
+        for name in packages
         if not _module_available(name)
     )
     try:
@@ -227,16 +230,19 @@ class ModelDownloadWorker(QThread):
     succeeded = Signal()
     failed = Signal(str)
 
-    def __init__(self, token: str, parent=None) -> None:
+    def __init__(self, token: str, mode: str = "full", parent=None) -> None:
         super().__init__(parent)
         self.token = token
+        self.mode = mode
 
     def run(self) -> None:
         try:
-            self._download_ollama_runtime()
+            if self.mode != "source":
+                self._download_ollama_runtime()
             self._download_hugging_face_models()
             self._download_demucs_model()
-            self._download_ollama_model()
+            if self.mode != "source":
+                self._download_ollama_model()
         except Exception as error:
             details = str(error).replace(self.token, "[redacted]") if self.token else str(error)
             self.failed.emit(f"{type(error).__name__}: {details}")
@@ -267,8 +273,14 @@ class ModelDownloadWorker(QThread):
         from huggingface_hub import snapshot_download
         from tqdm.auto import tqdm
 
-        for index, repository in enumerate(MODEL_REPOSITORIES):
-            base = 15 + index * 15
+        repositories = (
+            MODEL_REPOSITORIES
+            if self.mode == "full"
+            else MODEL_REPOSITORIES[:1]
+        )
+        interval = 45 / len(repositories)
+        for index, repository in enumerate(repositories):
+            base = round(15 + index * interval)
             self.status.emit(f"Downloading Hugging Face model: {repository}")
 
             class ProgressTqdm(tqdm):
@@ -279,7 +291,7 @@ class ModelDownloadWorker(QThread):
                     result = super(ProgressTqdm, bar).update(amount)
                     if bar.total:
                         fraction = min(1.0, bar.n / bar.total)
-                        self.progress.emit(round(base + fraction * 15))
+                        self.progress.emit(round(base + fraction * interval))
                     return result
 
             snapshot_download(
@@ -287,7 +299,7 @@ class ModelDownloadWorker(QThread):
                 token=self.token,
                 tqdm_class=ProgressTqdm,
             )
-            self.progress.emit(base + 15)
+            self.progress.emit(round(base + interval))
 
     def _download_demucs_model(self) -> None:
         self.status.emit("Downloading Demucs htdemucs weights")
@@ -364,12 +376,14 @@ class SetupWizardDialog(QDialog):
         token: str,
         access_accepted: bool,
         parent: QWidget | None = None,
+        mode: str = "full",
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("ReelSubs setup")
         self.setMinimumSize(680, 620)
         self.token_value = token
         self.access_accepted = access_accepted
+        self.mode = mode
         self.worker: ModelDownloadWorker | None = None
 
         layout = QVBoxLayout(self)
@@ -381,8 +395,15 @@ class SetupWizardDialog(QDialog):
 
         layout.addWidget(QLabel("2 / Accept model access and add your token"))
         access_text = QLabel(
-            "Sign in to Hugging Face and accept the access terms for both "
-            "pyannote models. ReelSubs cannot accept these terms for you."
+            (
+                "Sign in to Hugging Face and accept the access terms for both "
+                "pyannote models. ReelSubs cannot accept these terms for you."
+            )
+            if mode == "full"
+            else (
+                "This output mode does not use pyannote. Hugging Face model "
+                "access and a token are not required."
+            )
         )
         access_text.setWordWrap(True)
         layout.addWidget(access_text)
@@ -409,17 +430,20 @@ class SetupWizardDialog(QDialog):
         )
         self.acceptance.setChecked(access_accepted)
         self.acceptance.toggled.connect(self._save_acceptance)
+        self.acceptance.setEnabled(mode == "full")
         layout.addWidget(self.acceptance)
 
         token_row = QHBoxLayout()
         token_row.addWidget(QLabel("Hugging Face token"))
         self.token_input = QLineEdit(token)
         self.token_input.setEchoMode(QLineEdit.Password)
+        self.token_input.setEnabled(mode == "full")
         token_row.addWidget(self.token_input, 1)
         layout.addLayout(token_row)
         self.save_token_checkbox = QCheckBox(
             "Save token on this computer with owner-only permissions"
         )
+        self.save_token_checkbox.setEnabled(mode == "full")
         layout.addWidget(self.save_token_checkbox)
 
         self.status = QLabel("Ready to check or download models.")
@@ -450,7 +474,7 @@ class SetupWizardDialog(QDialog):
         self._refresh_checks()
 
     def _refresh_checks(self) -> None:
-        self.checks.setPlainText("\n".join(runtime_status()))
+        self.checks.setPlainText("\n".join(runtime_status(self.mode)))
 
     def _save_acceptance(self, accepted: bool) -> None:
         try:
@@ -478,14 +502,14 @@ class SetupWizardDialog(QDialog):
             )
 
     def _start_downloads(self) -> None:
-        if not self.acceptance.isChecked():
+        if self.mode == "full" and not self.acceptance.isChecked():
             QMessageBox.warning(
                 self,
                 "Model access not confirmed",
                 "Accept both pyannote model access terms on Hugging Face first.",
             )
             return
-        prerequisites = _download_prerequisite_errors()
+        prerequisites = _download_prerequisite_errors(self.mode)
         if prerequisites:
             QMessageBox.warning(
                 self,
@@ -519,7 +543,7 @@ class SetupWizardDialog(QDialog):
                 return
 
         token = self.token_input.text().strip()
-        if not token:
+        if self.mode == "full" and not token:
             QMessageBox.warning(
                 self, "Hugging Face token required",
                 "Enter a Hugging Face token for the account with model access.",
@@ -545,7 +569,7 @@ class SetupWizardDialog(QDialog):
             "Completed files are cached. If a download is interrupted, retrying "
             "will reuse the files already downloaded."
         )
-        self.worker = ModelDownloadWorker(token, self)
+        self.worker = ModelDownloadWorker(token, self.mode, self)
         self.worker.status.connect(self._on_status)
         self.worker.progress.connect(self.progress_bar.setValue)
         self.worker.succeeded.connect(self._on_success)

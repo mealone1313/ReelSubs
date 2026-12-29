@@ -4,7 +4,12 @@ from PyInstaller.utils.hooks import collect_all, copy_metadata
 
 
 project = Path(SPECPATH).parent
-datas = [(str(project / "icons" / "reelsubs.png"), "icons")]
+datas = [
+    (str(project / "icons" / "reelsubs.png"), "icons"),
+    (str(project / "LICENSE"), "legal"),
+    (str(project / "RESPONSIBLE_AI.md"), "legal"),
+    (str(project / "packaging" / "THIRD_PARTY_NOTICES.md"), "legal"),
+]
 datas += copy_metadata("whisperx")
 binaries = []
 hiddenimports = [

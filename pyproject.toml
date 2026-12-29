@@ -3,10 +3,26 @@ requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "reelsubs-appimage"
+name = "reelsubs"
 dynamic = ["version"]
 description = "Speaker-labeled subtitle creation desktop application"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [
+    { name = "mealone1313" },
+]
 requires-python = ">=3.11"
+keywords = ["subtitles", "transcription", "diarization", "whisperx", "desktop"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
 dependencies = [
     "appimage==3.0.0",
     "av<19",
@@ -55,6 +71,15 @@ build_dir = "build/appimage"
 
 [tool.appimage.extra_files]
 "icons/reelsubs.png" = "icons/reelsubs.png"
+"LICENSE" = "LICENSE"
+"RESPONSIBLE_AI.md" = "RESPONSIBLE_AI.md"
+"packaging/THIRD_PARTY_NOTICES.md" = "THIRD_PARTY_NOTICES.md"
 
 [tool.appimage.hooks]
 pre_package = "packaging/pre_package.sh"
+
+[project.urls]
+Homepage = "https://github.com/mealone1313/ReelSubs"
+Documentation = "https://github.com/mealone1313/ReelSubs#readme"
+Repository = "https://github.com/mealone1313/ReelSubs"
+Issues = "https://github.com/mealone1313/ReelSubs/issues"

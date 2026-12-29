@@ -11,6 +11,8 @@ PYTHON_VERSION="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.
 
 [[ -n "$PYTHON_VERSION" ]] ||
     fail "python3 is required to launch ReelSubs USB mode."
+python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' ||
+    fail "ReelSubs requires Python 3.11 or newer."
 
 VENV_DIR="$USB_DIR/venv-linux-$(uname -m)-py${PYTHON_VERSION}"
 WHISPERX_BIN="$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/whisperx"

@@ -4,6 +4,11 @@ ReelSubs is a Linux PySide6 desktop app for creating speaker-labeled subtitles. 
 processing workflow includes strong noise reduction, Demucs, direct WhisperX,
 pyannote diarization and Qwen3 translation and cleanup.
 
+The current prepared release is **1.2.0 (unreleased)**. See
+[CHANGELOG.md](CHANGELOG.md) for user-visible changes,
+[CONTRIBUTING.md](CONTRIBUTING.md) for development guidance, and
+[SUPPORT.md](SUPPORT.md) for help reporting.
+
 ## Features
 
 - Queue multiple video or audio files and process them sequentially, either
@@ -65,13 +70,15 @@ chmod +x ReelSubs-x86_64.AppImage
 To download the latest released AppImage directly onto a USB drive:
 
 ```bash
-./download-appimage-to-usb.sh
+REELSUB_USB_DIR=/run/media/"$USER"/USB_LABEL ./download-appimage-to-usb.sh
 ```
 
 The script downloads to a temporary `.part` file, verifies the release's
 published SHA-256 when available, and only then places the executable
 AppImage on the drive. It requires `curl`, `python3`, an internet connection,
-and a writable USB mount that permits executable files.
+and an explicitly selected writable USB mount that permits executable files.
+Pass the destination as the second argument or set `REELSUB_USB_DIR`; the
+script never guesses a device path.
 
 On first launch, the setup wizard checks the computer and guides you through
 the gated Hugging Face model access and model downloads. ReelSubs downloads a
@@ -217,6 +224,32 @@ To process a folder, select **Process MP4 folder** and choose a folder. The app
 processes its `.mp4` files in sorted order, without changing the media queue.
 folder processing saves each approved SRT beside its video and skips existing
 output files.
+
+## Runtime configuration
+
+Most installations require no environment overrides. These variables are
+available for portable, development, and advanced installations:
+
+| Variable | Purpose |
+| --- | --- |
+| `REELSUB_CONFIG_DIR` | Store ReelSubs acceptance state, saved token, and reference library in a different directory. |
+| `REELSUB_FFMPEG` | Use a specific FFmpeg executable instead of `PATH` or the packaged fallback. |
+| `REELSUB_WHISPERX` | Use a specific WhisperX executable. |
+| `REELSUB_WHISPERX_BATCH_SIZE` | Override the automatically selected WhisperX batch size. |
+| `REELSUB_WHISPERX_THREADS` | Override the automatically selected WhisperX CPU thread count. |
+| `REELSUB_OLLAMA` | Use a specific Ollama-compatible executable. |
+| `REELSUB_OLLAMA_BASE_URL` | Override the managed/external Ollama-compatible API base URL. |
+| `REELSUB_OLLAMA_HOME` | Override the managed Ollama/model data directory. |
+| `REELSUB_SETUP_WIZARD` | Set to `1` in launchers that should offer setup on first use. |
+| `REELSUB_APPIMAGE_URL` | Download a specific AppImage instead of resolving the latest release. |
+| `REELSUB_USB_DIR` | Select the destination for `download-appimage-to-usb.sh`. |
+| `HF_TOKEN` | Provide a Hugging Face token without storing it in ReelSubs configuration. |
+
+Standard cache variables including `HF_HOME`, `HUGGINGFACE_HUB_CACHE`,
+`TORCH_HOME`, and `XDG_CACHE_HOME` are also respected. Never place a token in
+a command history, repository file, or public issue. Saved ReelSubs tokens and
+model-access state use owner-only permissions under
+`~/.config/ReelSubs` unless `REELSUB_CONFIG_DIR` is set.
 
 ## Human-verified reference SRT library
 
