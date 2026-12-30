@@ -326,46 +326,41 @@ def run_command(
     cancel_event: threading.Event | None = None,
 ) -> None:
     check_cancelled(cancel_event)
+    metadata_path = log_path.parent / "command_metadata.jsonl"
+    with metadata_path.open("a", encoding="utf-8") as metadata:
+        metadata.write(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "command": reelsubs_core.redact_command(command),
+                },
+                ensure_ascii=True,
+            )
+            + "\n"
+        )
     with log_path.open("x", encoding="utf-8") as log:
         process = subprocess.Popen(
             command,
             stdout=log,
             stderr=subprocess.STDOUT,
             text=True,
-            start_new_session=os.name == "posix",
+            **reelsubs_core.process_group_kwargs(),
         )
         while process.poll() is None:
             if cancel_event is None:
                 time.sleep(0.1)
                 continue
             if cancel_event.wait(0.1):
-                if os.name == "posix":
-                    import signal
-
-                    try:
-                        os.killpg(process.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                else:
-                    process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    if os.name == "posix":
-                        try:
-                            os.killpg(process.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                    else:
-                        process.kill()
-                    process.wait()
+                reelsubs_core.terminate_process_group(process)
                 raise ProcessingCancelled(f"Cancelled during {stage}.")
     if process.returncode:
         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        details = "\n".join(lines[-20:]).strip()
+        details = reelsubs_core.redact_diagnostic_text(
+            "\n".join(lines[-20:]).strip()
+        )
         suffix = f"\nLast {stage} log lines:\n{details}" if details else ""
         raise RuntimeError(
-            f"{stage} failed (exit {process.returncode}); see {log_path}.{suffix}"
+            f"{stage} failed (exit {process.returncode}).{suffix}"
         )
 
 
@@ -689,63 +684,100 @@ def process(
     mode_name, mode_config = mode_settings(mode)
     if output.exists():
         raise FileExistsError(f"Subtitle output already exists: {output}")
-    with tempfile.TemporaryDirectory(
-        prefix=f"{output.stem}_reelsubs-"
-    ) as directory:
+    with tempfile.TemporaryDirectory(prefix=f"{output.stem}_reelsubs-") as directory:
         work = Path(directory)
-        check_cancelled(cancel_event)
-        audio = work / "audio.wav"
-        clean = work / "denoised.wav"
-        log(f"Extracting audio: {video.name}")
-        extraction = [ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
-                      "-i", str(video), "-vn", "-c:a", "pcm_s16le", "-ar", "44100",
-                      "-ac", "2", str(audio)]
-        if cancel_event is None:
-            run_command(extraction, "FFmpeg extraction", work / "extract.log")
-        else:
-            run_command(extraction, "FFmpeg extraction", work / "extract.log", cancel_event)
-        check_cancelled(cancel_event)
-        log(f"Applying '{profile_name}' processing profile.")
-        denoise = [ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel", "error", "-n",
-                   "-i", str(audio), "-af", settings["noise_filter"],
-                   "-c:a", "pcm_s16le", str(clean)]
-        if cancel_event is None:
-            run_command(denoise, "Noise reduction", work / "denoise.log")
-        else:
-            run_command(denoise, "Noise reduction", work / "denoise.log", cancel_event)
-        check_cancelled(cancel_event)
-        write_model_versions(work, mode_name)
-        log(
-            f"Output mode: {mode_name} ({mode_config['description']}); "
-            f"profile: {profile_name}."
-        )
-        log(f"Separating audio with Demucs {DEMUC_MODEL}.")
-        if cancel_event is None:
-            run_command(demucs_command(clean, work / "separated"),
-                        "Demucs", work / "demucs.log")
-        else:
-            run_command(demucs_command(clean, work / "separated"),
-                        "Demucs", work / "demucs.log", cancel_event)
-        check_cancelled(cancel_event)
-        stem_dir = work / "separated/htdemucs/denoised"
-        for stem in ("vocals", "drums", "bass", "other"):
-            if not (stem_dir / f"{stem}.wav").is_file() or (stem_dir / f"{stem}.wav").stat().st_size == 0:
-                raise RuntimeError(f"Demucs did not produce {stem}.wav.")
-        vocals = stem_dir / "vocals.wav"
-        return finish(
-            vocals,
-            work,
-            output,
-            diarizer,
-            log,
-            profile_name,
-            settings,
-            reviewer,
-            video,
-            mode_name,
-            diarization,
-            cancel_event,
-        )
+        stage = "initialization"
+        try:
+            check_cancelled(cancel_event)
+            audio = work / "audio.wav"
+            clean = work / "denoised.wav"
+            stage = "audio extraction"
+            log(f"Extracting audio: {video.name}")
+            extraction = [
+                ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel",
+                "error", "-n", "-i", str(video), "-vn", "-c:a", "pcm_s16le",
+                "-ar", "44100", "-ac", "2", str(audio),
+            ]
+            if cancel_event is None:
+                run_command(extraction, "FFmpeg extraction", work / "extract.log")
+            else:
+                run_command(
+                    extraction,
+                    "FFmpeg extraction",
+                    work / "extract.log",
+                    cancel_event,
+                )
+            check_cancelled(cancel_event)
+            stage = "noise reduction"
+            log(f"Applying '{profile_name}' processing profile.")
+            denoise = [
+                ffmpeg_executable(), "-nostdin", "-hide_banner", "-loglevel",
+                "error", "-n", "-i", str(audio), "-af",
+                settings["noise_filter"], "-c:a", "pcm_s16le", str(clean),
+            ]
+            if cancel_event is None:
+                run_command(denoise, "Noise reduction", work / "denoise.log")
+            else:
+                run_command(
+                    denoise, "Noise reduction", work / "denoise.log", cancel_event
+                )
+            check_cancelled(cancel_event)
+            write_model_versions(work, mode_name)
+            log(
+                f"Output mode: {mode_name} ({mode_config['description']}); "
+                f"profile: {profile_name}."
+            )
+            stage = "audio separation"
+            log(f"Separating audio with Demucs {DEMUC_MODEL}.")
+            if cancel_event is None:
+                run_command(
+                    demucs_command(clean, work / "separated"),
+                    "Demucs",
+                    work / "demucs.log",
+                )
+            else:
+                run_command(
+                    demucs_command(clean, work / "separated"),
+                    "Demucs",
+                    work / "demucs.log",
+                    cancel_event,
+                )
+            check_cancelled(cancel_event)
+            stem_dir = work / "separated/htdemucs/denoised"
+            for stem in ("vocals", "drums", "bass", "other"):
+                stem_path = stem_dir / f"{stem}.wav"
+                if not stem_path.is_file() or stem_path.stat().st_size == 0:
+                    raise RuntimeError(f"Demucs did not produce {stem}.wav.")
+            stage = "transcription and subtitles"
+            return finish(
+                stem_dir / "vocals.wav",
+                work,
+                output,
+                diarizer,
+                log,
+                profile_name,
+                settings,
+                reviewer,
+                video,
+                mode_name,
+                diarization,
+                cancel_event,
+            )
+        except ProcessingCancelled:
+            raise
+        except Exception as error:
+            try:
+                diagnostic_path = reelsubs_core.retain_diagnostic_bundle(
+                    work,
+                    error,
+                    profile=profile_name,
+                    mode=mode_name,
+                    stage=stage,
+                )
+                setattr(error, "diagnostics_path", diagnostic_path)
+            except OSError as diagnostic_error:
+                log(f"Could not retain diagnostic bundle: {diagnostic_error}")
+            raise
 
 
 def finish(vocals: Path, work: Path, output: Path, diarizer: Any,
@@ -1046,7 +1078,10 @@ def process_batch(
                     gui.events.put(("log", f"Cancelled processing: {video}"))
                     break
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                    failures.append(f"{video}: {type(error).__name__}: {error}")
+                    failures.append(
+                        f"{video}: {type(error).__name__}: "
+                        f"{reelsubs_core.processing_error_message(error)}"
+                    )
                     gui.events.put(("log", f"Failed: {failures[-1]}"))
         else:
             with ThreadPoolExecutor(max_workers=requested_workers) as executor:
@@ -1078,7 +1113,10 @@ def process_batch(
                         cancelled += 1
                         gui.events.put(("log", f"Cancelled processing: {video}"))
                     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                        failures.append(f"{video}: {type(error).__name__}: {error}")
+                        failures.append(
+                            f"{video}: {type(error).__name__}: "
+                            f"{reelsubs_core.processing_error_message(error)}"
+                        )
                         gui.events.put(("log", f"Failed: {failures[-1]}"))
         was_cancelled = cancel_event is not None and cancel_event.is_set()
         interrupted = (
@@ -1098,7 +1136,27 @@ def process_batch(
     except ProcessingCancelled:
         gui.events.put(("cancelled", "Processing cancelled."))
     except Exception as error:
-        gui.events.put(("error", f"Standard pipeline failed: {type(error).__name__}: {error}"))
+        try:
+            diagnostic_path = reelsubs_core.retain_diagnostic_bundle(
+                None,
+                error,
+                profile=profile,
+                mode=mode,
+                stage="queue initialization",
+            )
+            setattr(error, "diagnostics_path", diagnostic_path)
+        except OSError:
+            pass
+        gui.events.put(
+            (
+                "error",
+                f"Standard pipeline failed: {type(error).__name__}: "
+                f"{reelsubs_core.processing_error_message(error)}",
+            )
+        )
     finally:
-        if ollama_server is not None:
-            ollama_server.__exit__(None, None, None)
+        try:
+            if ollama_server is not None:
+                ollama_server.__exit__(None, None, None)
+        finally:
+            gui.events.put(("worker_stopped", ""))

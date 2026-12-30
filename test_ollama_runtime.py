@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import ollama_runtime
-from setup_wizard import ModelDownloadWorker
+from PySide6.QtWidgets import QMessageBox
+
+from setup_wizard import ModelDownloadWorker, SetupWizardDialog
 
 
 class OllamaRuntimeTests(unittest.TestCase):
@@ -292,6 +294,23 @@ class OllamaRuntimeTests(unittest.TestCase):
             worker._download_ollama_runtime()
 
         install_runtime.assert_not_called()
+
+    def test_setup_close_requests_download_cancellation(self):
+        dialog = SetupWizardDialog.__new__(SetupWizardDialog)
+        dialog.worker = Mock(isRunning=Mock(return_value=True))
+        dialog.close_after_downloads = False
+        dialog._cancel_downloads = Mock()
+        event = Mock()
+
+        with patch(
+            "setup_wizard.QMessageBox.question",
+            return_value=QMessageBox.Yes,
+        ):
+            SetupWizardDialog.closeEvent(dialog, event)
+
+        event.ignore.assert_called_once_with()
+        self.assertTrue(dialog.close_after_downloads)
+        dialog._cancel_downloads.assert_called_once_with()
 
 
 if __name__ == "__main__":

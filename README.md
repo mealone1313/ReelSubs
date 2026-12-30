@@ -29,6 +29,8 @@ The current prepared release is **1.2.0 (unreleased)**. See
   gold headings, and blue accents.
 - Switch to the electric-blue and magenta theme from the footer toggle.
 - Keep processing in the background while the desktop window remains responsive.
+- Cancel active processing or setup downloads safely before closing the app.
+- Retain only bounded, redacted diagnostics for failed jobs.
 - Launch ReelSubs from your desktop applications menu with its custom icon.
 - Open at a standard 1210×728 desktop window size, with scrolling available
   when the desktop is smaller.
@@ -43,6 +45,9 @@ The current prepared release is **1.2.0 (unreleased)**. See
 - Python dependencies are installed in an isolated virtual environment, with
   PySide6 for the desktop interface and pyannote.audio 3.x for the supported
   pipeline API.
+- Torch and Torchaudio 2.11.0 are declared in `pyproject.toml`; installers
+  select the tested `+cpu` wheels on Linux and Windows while Apple Silicon
+  uses native macOS wheels.
 - PyAV is constrained below version 19 for compatibility with Faster-Whisper.
 - Full mode requires a Hugging Face account and access to both
   [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1)
@@ -63,8 +68,8 @@ WhisperX. Download the `.AppImage` from a GitHub release, make
 it executable, and launch it:
 
 ```bash
-chmod +x ReelSubs-x86_64.AppImage
-./ReelSubs-x86_64.AppImage
+chmod +x ReelSubs-v1.2.0-linux-x86_64.AppImage
+./ReelSubs-v1.2.0-linux-x86_64.AppImage
 ```
 
 To download the latest released AppImage directly onto a USB drive:
@@ -73,8 +78,8 @@ To download the latest released AppImage directly onto a USB drive:
 REELSUB_USB_DIR=/run/media/"$USER"/USB_LABEL ./download-appimage-to-usb.sh
 ```
 
-The script downloads to a temporary `.part` file, verifies the release's
-published SHA-256 when available, and only then places the executable
+The script downloads to a temporary `.part` file, requires the release's
+`SHA256SUMS` manifest, and verifies the AppImage before placing the executable
 AppImage on the drive. It requires `curl`, `python3`, an internet connection,
 and an explicitly selected writable USB mount that permits executable files.
 Pass the destination as the second argument or set `REELSUB_USB_DIR`; the
@@ -100,9 +105,10 @@ processed. To prepare a specific language for offline use, process a short
 sample while connected once, then confirm the language is available before
 disconnecting.
 
-The AppImage build runs from the **AppImage** GitHub Actions workflow. The
-workflow attaches it to a release when GitHub's per-file size limit allows;
-otherwise it remains available as a workflow artifact for 14 days.
+The AppImage build runs from the **AppImage** GitHub Actions workflow. Release
+tags build the AppImage and desktop archives together, validate the complete
+asset set, write `SHA256SUMS`, and create a **draft** release. A maintainer must
+review that draft and publish it explicitly; publication is never automatic.
 
 ### Windows and macOS
 
@@ -159,8 +165,8 @@ files does not automatically rebuild those environments.
 
 To create a Linux installer bundle from a checkout, run `./package.sh`. It
 creates `dist/ReelSubs-linux.tar.gz`; the generated `dist/` folder is not
-included in Git. Attach the archive to a GitHub release if you want to offer it
-as a separate download.
+included in Git. This source-installer bundle is not a release asset by
+default; attach it separately only after the same version and checksum review.
 
 The installer asks whether you accepted the model conditions and records your
 confirmation in `~/.config/ReelSubs/model_access_accepted`. It also offers to
@@ -241,7 +247,9 @@ available for portable, development, and advanced installations:
 | `REELSUB_OLLAMA_BASE_URL` | Override the managed/external Ollama-compatible API base URL. |
 | `REELSUB_OLLAMA_HOME` | Override the managed Ollama/model data directory. |
 | `REELSUB_SETUP_WIZARD` | Set to `1` in launchers that should offer setup on first use. |
-| `REELSUB_APPIMAGE_URL` | Download a specific AppImage instead of resolving the latest release. |
+| `REELSUB_APPIMAGE_URL` | Download a specific AppImage; `REELSUB_CHECKSUMS_URL` is then required. |
+| `REELSUB_CHECKSUMS_URL` | SHA-256 manifest URL for a directly selected AppImage. |
+| `REELSUB_RELEASE_TAG` | Resolve a specific public release tag instead of the latest stable release. Drafts are not downloadable anonymously. |
 | `REELSUB_USB_DIR` | Select the destination for `download-appimage-to-usb.sh`. |
 | `HF_TOKEN` | Provide a Hugging Face token without storing it in ReelSubs configuration. |
 
@@ -308,10 +316,23 @@ timestamps,
 speaker labels, missing entries, malformed timestamps or overlapping cues.
 Ollama translation/polish calls are chunked and retried with backoff to reduce
 long-job timeout and malformed-response failures.
-Processing intermediates use a temporary scratch directory that is deleted
-after success or failure. The final approved SRT is retained outside the
-scratch directory. Reference-library copies are retained only when the user
-explicitly approves that choice. Existing subtitle files are not overwritten.
+Processing intermediates use a temporary scratch directory. Successful jobs
+delete it without retaining processing-sensitive data. Failed jobs retain a
+redacted diagnostic bundle under `~/.config/ReelSubs/diagnostics/` (or the
+`REELSUB_CONFIG_DIR` override). Bundles contain bounded command metadata,
+stage/error details, relevant logs, and model/quality metadata, never media,
+subtitles, reference text, model files, credentials, tokens, or a full
+environment. ReelSubs keeps at most 20 bundles for 30 days and 10 MiB total;
+**Open diagnostics…** opens the folder, and failure messages include the
+retained path. The final approved SRT is retained outside the scratch
+directory. Reference-library copies are retained only when the user explicitly
+approves that choice. Existing subtitle files are not overwritten.
+
+Closing the main window while processing is active asks whether to cancel and
+wait for worker subprocesses to stop. Active FFmpeg, WhisperX, and Demucs
+process groups are terminated, and queued jobs do not start after cancellation.
+The setup dialog similarly offers to cancel or keep downloads running and does
+not close until its worker has stopped.
 
 Source mode preserves the detected language and writes unlabeled speaker-free text.
 WhisperX word timestamps apply to **source-language words**, not English

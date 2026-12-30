@@ -6,11 +6,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import json
+import uuid
 import urllib.request
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +30,10 @@ MEDIA_EXTENSIONS = {
     ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma",
 }
 OLLAMA_MODEL = ollama_runtime.OLLAMA_MODEL
+DIAGNOSTIC_MAX_AGE = timedelta(days=30)
+DIAGNOSTIC_MAX_BUNDLES = 20
+DIAGNOSTIC_MAX_TOTAL_BYTES = 10 * 1024 * 1024
+DIAGNOSTIC_MAX_FILE_BYTES = 256 * 1024
 
 LIGHT_COLORS = {
     "background": "#0D0F12",
@@ -65,6 +72,294 @@ DARK_COLORS = {
     "border": "#3B4561",
     "disabled": "#61717C",
 }
+
+
+def process_group_kwargs() -> dict[str, Any]:
+    if os.name == "posix":
+        return {"start_new_session": True}
+    if os.name == "nt":
+        return {
+            "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        }
+    return {}
+
+
+def terminate_process_group(
+    process: subprocess.Popen[Any], *, timeout: float = 5
+) -> None:
+    if process.poll() is not None:
+        return
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+    elif os.name == "nt":
+        taskkill = shutil.which("taskkill")
+        if taskkill:
+            subprocess.run(
+                [taskkill, "/PID", str(process.pid), "/T"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            process.terminate()
+    else:
+        process.terminate()
+
+    try:
+        process.wait(timeout=timeout)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+    elif os.name == "nt":
+        taskkill = shutil.which("taskkill")
+        if taskkill:
+            subprocess.run(
+                [taskkill, "/PID", str(process.pid), "/T", "/F"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            process.kill()
+    else:
+        process.kill()
+    process.wait()
+
+
+def diagnostics_directory(config: Path | None = None) -> Path:
+    return (config or config_directory()) / "diagnostics"
+
+
+def redact_diagnostic_text(value: Any, *, limit: int | None = None) -> str:
+    text = str(value)
+    home = str(Path.home())
+    if home:
+        text = text.replace(home, "<home>")
+    text = re.sub(
+        r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+",
+        "Bearer [redacted]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(hf_token|hugging_face_hub_token|api[_-]?key|password|secret|"
+        r"authorization|token)(\s*[=:]\s*)[^\s,;]+",
+        r"\1\2[redacted]",
+        text,
+    )
+    text = re.sub(r"\bhf_[A-Za-z0-9_-]{8,}\b", "[redacted-hf-token]", text)
+    text = re.sub(
+        r"(?i)(https?://)[^/\s:@]+:[^@\s/]+@",
+        r"\1[redacted]@",
+        text,
+    )
+    text = re.sub(r"/(?:home|Users)/[^/\s]+/[^\s]+", "<user-path>", text)
+    text = re.sub(
+        r"(?i)[A-Z]:\\(?:Users|Documents and Settings)\\[^\\\s]+\\[^\s]+",
+        "<user-path>",
+        text,
+    )
+    text = re.sub(r"/tmp/[^\s]+", "<temporary-path>", text)
+    if limit is not None:
+        text = text[-limit:]
+    return text
+
+
+def redact_command(command: list[str]) -> list[str]:
+    sensitive_flags = {
+        "--token",
+        "--access-token",
+        "--auth-token",
+        "--hf-token",
+        "--password",
+        "--secret",
+        "--api-key",
+    }
+    redacted: list[str] = []
+    redact_next = False
+    for index, argument in enumerate(command):
+        if redact_next:
+            redacted.append("[redacted]")
+            redact_next = False
+            continue
+        lowered = argument.casefold()
+        if lowered in sensitive_flags:
+            redacted.append(argument)
+            redact_next = True
+            continue
+        if index == 0:
+            redacted.append(Path(argument).name or "<executable>")
+            continue
+        if any(separator in argument for separator in ("/", "\\")):
+            suffix = Path(argument).suffix.casefold()
+            if suffix == ".wav":
+                redacted.append("<audio-file>")
+            elif suffix in MEDIA_EXTENSIONS:
+                redacted.append("<media-file>")
+            elif suffix == ".json":
+                redacted.append("<json-file>")
+            else:
+                redacted.append("<path>")
+            continue
+        redacted.append(redact_diagnostic_text(argument))
+    return redacted
+
+
+def _write_diagnostic_file(path: Path, content: str) -> None:
+    redacted = redact_diagnostic_text(content)
+    encoded = redacted.encode("utf-8")
+    if len(encoded) > DIAGNOSTIC_MAX_FILE_BYTES:
+        encoded = encoded[-DIAGNOSTIC_MAX_FILE_BYTES:]
+        redacted = encoded.decode("utf-8", errors="ignore")
+    path.write_text(redacted, encoding="utf-8")
+    path.chmod(0o600)
+
+
+def cleanup_diagnostic_bundles(
+    directory: Path | None = None,
+    *,
+    now: datetime | None = None,
+    max_age: timedelta = DIAGNOSTIC_MAX_AGE,
+    max_bundles: int = DIAGNOSTIC_MAX_BUNDLES,
+    max_total_bytes: int = DIAGNOSTIC_MAX_TOTAL_BYTES,
+) -> list[Path]:
+    directory = directory or diagnostics_directory()
+    if not directory.is_dir():
+        return []
+    current_time = now or datetime.now(timezone.utc)
+    bundles: list[tuple[float, Path, int]] = []
+    for path in directory.iterdir():
+        if (
+            not path.name.startswith("failure-")
+            or path.is_symlink()
+            or not path.is_dir()
+        ):
+            continue
+        files = [
+            item
+            for item in path.rglob("*")
+            if item.is_file() and not item.is_symlink()
+        ]
+        size = sum(item.stat().st_size for item in files)
+        modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        if current_time - modified > max_age:
+            shutil.rmtree(path)
+            continue
+        bundles.append((path.stat().st_mtime, path, size))
+
+    removed: list[Path] = []
+    bundles.sort(key=lambda item: item[0], reverse=True)
+    for _, path, _ in bundles[max_bundles:]:
+        shutil.rmtree(path)
+        removed.append(path)
+    remaining = bundles[:max_bundles]
+    retained_bytes = sum(size for _, _, size in remaining)
+    for _, path, size in reversed(remaining):
+        if retained_bytes <= max_total_bytes:
+            break
+        shutil.rmtree(path)
+        removed.append(path)
+        retained_bytes -= size
+    return removed
+
+
+def retain_diagnostic_bundle(
+    work: Path | None,
+    error: BaseException,
+    *,
+    profile: str,
+    mode: str,
+    stage: str = "processing",
+    directory: Path | None = None,
+) -> Path:
+    directory = directory or diagnostics_directory()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    timestamp = datetime.now(timezone.utc)
+    bundle = directory / (
+        f"failure-{timestamp:%Y%m%dT%H%M%S.%fZ}-{uuid.uuid4().hex[:8]}"
+    )
+    staging = directory / f".pending-{bundle.name}"
+    staging.mkdir(mode=0o700)
+    try:
+        logs_directory = staging / "logs"
+        logs_directory.mkdir(mode=0o700)
+        copied_logs = 0
+        if work is not None and work.is_dir():
+            for index, log_path in enumerate(
+                sorted(
+                    path
+                    for path in work.rglob("*.log")
+                    if path.is_file() and not path.is_symlink()
+                )
+            ):
+                if copied_logs >= 8:
+                    break
+                text = log_path.read_text(encoding="utf-8", errors="replace")
+                _write_diagnostic_file(
+                    logs_directory / f"{index:02d}-{log_path.name}", text
+                )
+                copied_logs += 1
+
+            metadata_directory = staging / "metadata"
+            metadata_directory.mkdir(mode=0o700)
+            for name in ("model_versions.json", "quality_report.json"):
+                metadata_path = work / name
+                if not metadata_path.is_file() or metadata_path.is_symlink():
+                    continue
+                _write_diagnostic_file(
+                    metadata_directory / name,
+                    metadata_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ),
+                )
+
+            command_path = work / "command_metadata.jsonl"
+            if command_path.is_file() and not command_path.is_symlink():
+                _write_diagnostic_file(
+                    staging / "commands.jsonl",
+                    command_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ),
+                )
+
+        summary = {
+            "created_at": timestamp.isoformat(),
+            "version": __version__,
+            "processing_profile": profile,
+            "processing_mode": mode,
+            "stage": redact_diagnostic_text(stage),
+            "error_type": type(error).__name__,
+            "error": redact_diagnostic_text(error, limit=8192),
+            "log_count": copied_logs,
+        }
+        _write_diagnostic_file(
+            staging / "summary.json",
+            json.dumps(summary, indent=2, sort_keys=True),
+        )
+        staging.chmod(0o700)
+        staging.rename(bundle)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    cleanup_diagnostic_bundles(directory)
+    return bundle
+
+
+def processing_error_message(error: BaseException) -> str:
+    message = redact_diagnostic_text(error)
+    diagnostic_path = getattr(error, "diagnostics_path", None)
+    if diagnostic_path:
+        return f"{message}\nDiagnostic bundle: {diagnostic_path}"
+    return message
 
 
 def format_srt_time(seconds: float) -> str:

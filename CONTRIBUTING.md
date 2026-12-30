@@ -14,7 +14,9 @@ python3 -m venv .venv
 The full runtime additionally uses `requirements.txt` and
 `requirements-whisperx.txt`. Keep WhisperX in a separate environment where
 possible because its PyTorch requirements can differ from platform-specific
-desktop builds.
+desktop builds. Declare Torch and Torchaudio only in `pyproject.toml`; all
+source, USB, and desktop paths must install them through
+`packaging/install_torch.py`.
 
 ## Validate a change
 
@@ -56,6 +58,14 @@ note any validation that could not be run locally.
 ## Releases
 
 Release preparation must keep `reelsubs_core.__version__`, package metadata,
-the changelog, and the `vMAJOR.MINOR.PATCH` tag aligned. Build AppImage and
-desktop archives from the release commit and verify the artifacts before
-publishing.
+the changelog, and the `vMAJOR.MINOR.PATCH` tag aligned. Pushing that tag runs
+the **Draft release** workflow, which builds all AppImage/desktop archives
+from the tag and creates a draft only after the complete deterministic asset
+set and `SHA256SUMS` validation pass. Review the draft and publish it in a
+separate explicit maintainer action. Re-running the workflow refuses to modify
+an already published release.
+
+After verifying the draft assets and its `SHA256SUMS`, publish the reviewed
+release from the GitHub UI or explicitly run
+`gh release edit vMAJOR.MINOR.PATCH --draft=false` from an authenticated
+maintainer account. Do not publish as a side effect of the build workflow.

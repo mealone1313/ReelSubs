@@ -24,6 +24,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     package.sh \
     requirements.txt \
     requirements-whisperx.txt \
+    pyproject.toml \
     README.md \
     CHANGELOG.md \
     CONTRIBUTING.md \
@@ -32,6 +33,7 @@ tar -C "$SCRIPT_DIR" -czf "$OUTPUT_FILE" \
     pyproject.toml \
     packaging/AppRun \
     packaging/pre_package.sh \
+    packaging/install_torch.py \
     packaging/reelsubs.spec \
     packaging/THIRD_PARTY_NOTICES.md \
     .github/SECURITY.md \

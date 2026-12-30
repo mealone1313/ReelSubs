@@ -1,6 +1,7 @@
 import json
 import os
 import queue
+import sys
 import tempfile
 import threading
 import time
@@ -135,10 +136,12 @@ class StandardPipelineTests(unittest.TestCase):
             self.assertEqual(report["diarization"]["clustering_method"], "average")
 
     def test_ffmpeg_falls_back_to_packaged_binary(self):
+        imageio_ffmpeg = types.ModuleType("imageio_ffmpeg")
+        imageio_ffmpeg.get_ffmpeg_exe = Mock(return_value="/app/ffmpeg")
         with (
             patch.dict(os.environ, {}, clear=True),
+            patch.dict(sys.modules, {"imageio_ffmpeg": imageio_ffmpeg}),
             patch.object(pipeline.shutil, "which", return_value=None),
-            patch("imageio_ffmpeg.get_ffmpeg_exe", return_value="/app/ffmpeg"),
             patch.object(Path, "is_file", return_value=True),
         ):
             self.assertEqual(pipeline.ffmpeg_executable(), "/app/ffmpeg")
@@ -146,6 +149,7 @@ class StandardPipelineTests(unittest.TestCase):
     def test_pipeline_removes_scratch_workspace_after_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            config = root / "config"
             video = root / "video.mp4"
             video.touch()
             output = root / "video.srt"
@@ -157,14 +161,26 @@ class StandardPipelineTests(unittest.TestCase):
                 raise RuntimeError("stop after checking workspace setup")
 
             with (
+                patch.dict(
+                    os.environ,
+                    {"REELSUB_CONFIG_DIR": str(config)},
+                    clear=False,
+                ),
                 patch.object(pipeline, "ffmpeg_executable", return_value="/ffmpeg"),
                 patch.object(pipeline, "run_command", side_effect=fail_at_extraction),
-                self.assertRaisesRegex(RuntimeError, "stop after checking"),
+                self.assertRaisesRegex(
+                    RuntimeError, "stop after checking"
+                ) as raised,
             ):
                 pipeline.process(video, output, Mock(), Mock())
 
             self.assertFalse(scratch_paths[0].exists())
-            self.assertEqual(sorted(path.name for path in root.iterdir()), ["video.mp4"])
+            diagnostic_path = raised.exception.diagnostics_path
+            self.assertTrue(diagnostic_path.is_dir())
+            self.assertEqual(
+                sorted(path.name for path in root.iterdir()),
+                ["config", "video.mp4"],
+            )
 
     def test_strict_timestamp_and_overlap_validation(self):
         samples = (

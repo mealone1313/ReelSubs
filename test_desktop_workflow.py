@@ -7,11 +7,11 @@ import unittest
 from reelsubs_core import __version__
 
 
-class DesktopReleaseVersionTests(unittest.TestCase):
+class ReleaseWorkflowTests(unittest.TestCase):
     def test_release_tag_validation(self):
         root = Path(__file__).resolve().parent
-        workflow = (root / ".github/workflows/desktop.yml").read_text()
-        step = workflow.split("      - name: Verify release version\n", 1)[1]
+        workflow = (root / ".github/workflows/release.yml").read_text()
+        step = workflow.split("      - name: Verify release tag\n", 1)[1]
         script = textwrap.dedent(
             step.split("        run: |\n", 1)[1].split("      - ", 1)[0]
         )
@@ -31,6 +31,22 @@ class DesktopReleaseVersionTests(unittest.TestCase):
                         f"Release tag {tag} does not match package version {expected}",
                         result.stderr,
                     )
+
+    def test_release_flow_builds_all_assets_before_creating_draft(self):
+        root = Path(__file__).resolve().parent
+        appimage = (root / ".github/workflows/appimage.yml").read_text()
+        desktop = (root / ".github/workflows/desktop.yml").read_text()
+        release = (root / ".github/workflows/release.yml").read_text()
+
+        for build_workflow in (appimage, desktop):
+            self.assertIn("workflow_call:", build_workflow)
+            self.assertNotIn("types: [published]", build_workflow)
+            self.assertNotIn("gh release upload", build_workflow)
+        self.assertIn("needs: [appimage, desktop]", release)
+        self.assertIn("sha256sum --check SHA256SUMS", release)
+        self.assertIn("--draft", release)
+        self.assertIn("Refusing to modify published release", release)
+        self.assertNotIn("draft=false", release)
 
 
 if __name__ == "__main__":
