@@ -22,6 +22,10 @@ preflight() {
         fail "Missing requirements file: $USB_DIR/requirements.txt"
     [[ -f "$USB_DIR/requirements-whisperx.txt" ]] ||
         fail "Missing requirements file: $USB_DIR/requirements-whisperx.txt"
+    [[ -f "$USB_DIR/pyproject.toml" ]] ||
+        fail "Missing project metadata: $USB_DIR/pyproject.toml"
+    [[ -f "$USB_DIR/packaging/install_torch.py" ]] ||
+        fail "Missing Torch installer: $USB_DIR/packaging/install_torch.py"
     [[ -f "$USB_DIR/setup_wizard.py" ]] ||
         fail "Missing setup wizard: $USB_DIR/setup_wizard.py"
     [[ -f "$USB_DIR/ollama_runtime.py" ]] ||
@@ -46,15 +50,18 @@ mkdir -p "$USB_DIR/data/cache/huggingface" "$USB_DIR/data/cache/torch" \
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
     "$PYTHON" -m venv "$VENV_DIR"
     "$VENV_DIR/bin/python" -m pip install --upgrade pip setuptools wheel
-    "$VENV_DIR/bin/python" -m pip install torch torchaudio
 fi
+"$VENV_DIR/bin/python" "$USB_DIR/packaging/install_torch.py"
 "$VENV_DIR/bin/python" -m pip install -r "$USB_DIR/requirements.txt"
 "$VENV_DIR/bin/python" -m pip check
 
-if [[ ! -x "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/whisperx" ]]; then
-    "$PYTHON" -m venv "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}"
-    "$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}/bin/python" -m pip install -r "$USB_DIR/requirements-whisperx.txt"
+WHISPERX_VENV="$USB_DIR/whisperx-$(uname -m)-py${PYTHON_VERSION}"
+if [[ ! -x "$WHISPERX_VENV/bin/whisperx" ]]; then
+    "$PYTHON" -m venv "$WHISPERX_VENV"
 fi
+"$WHISPERX_VENV/bin/python" "$USB_DIR/packaging/install_torch.py"
+"$WHISPERX_VENV/bin/python" -m pip install -r "$USB_DIR/requirements-whisperx.txt"
+"$WHISPERX_VENV/bin/python" -m pip check
 
 printf 'Setup complete for Python %s.\nLaunch with:\n  "%s/launch-usb.sh"\n' \
     "$PYTHON_VERSION" "$USB_DIR"

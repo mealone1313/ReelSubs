@@ -5,8 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -14,26 +18,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Verify release version
-        if: github.event_name == 'release'
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python - <<'PY'
-          import os
-          import reelsubs_core
-
-          expected = f"v{reelsubs_core.__version__}"
-          actual = os.environ["RELEASE_TAG"]
-          if actual != expected:
-              raise SystemExit(
-                  f"Release tag {actual} does not match package version {expected}"
-              )
-          PY
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -56,22 +44,17 @@ jobs:
           test -n "$appimage"
           chmod +x "$appimage"
           "$appimage" --appimage-extract-and-run --python-list-entry-points
+      - name: Name release asset deterministically
+        run: |
+          source_appimage="$(find dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
+          version="$(python -c 'import reelsubs_core; print(reelsubs_core.__version__)')"
+          release_name="dist/ReelSubs-v${version}-linux-x86_64.AppImage"
+          if [[ "$source_appimage" != "$release_name" ]]; then
+            mv -- "$source_appimage" "$release_name"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ReelSubs-AppImage
           path: dist/*.AppImage
           if-no-files-found: error
           retention-days: 14
-      - name: Attach AppImage to release
-        if: github.event_name == 'release' && github.event.action == 'published'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          appimage="$(find dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
-          size="$(stat -c '%s' "$appimage")"
-          if (( size > 2000000000 )); then
-            echo "::warning::AppImage exceeds GitHub's 2 GB per-asset release limit; use the workflow artifact."
-            exit 0
-          fi
-          gh release upload "$RELEASE_TAG" "$appimage" --clobber

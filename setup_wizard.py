@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QThread, QUrl, Signal
@@ -229,11 +231,17 @@ class ModelDownloadWorker(QThread):
     progress = Signal(int)
     succeeded = Signal()
     failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(self, token: str, mode: str = "full", parent=None) -> None:
         super().__init__(parent)
         self.token = token
         self.mode = mode
+        self.cancel_event = threading.Event()
+        self.process: subprocess.Popen[bytes] | None = None
+
+    def request_cancel(self) -> None:
+        self.cancel_event.set()
 
     def run(self) -> None:
         try:
@@ -243,6 +251,9 @@ class ModelDownloadWorker(QThread):
             self._download_demucs_model()
             if self.mode != "source":
                 self._download_ollama_model()
+        except DownloadCancelled:
+            self.cancelled.emit()
+            return
         except Exception as error:
             details = str(error).replace(self.token, "[redacted]") if self.token else str(error)
             self.failed.emit(f"{type(error).__name__}: {details}")
@@ -250,7 +261,12 @@ class ModelDownloadWorker(QThread):
         self.progress.emit(100)
         self.succeeded.emit()
 
+    def _check_cancelled(self) -> None:
+        if self.cancel_event.is_set():
+            raise DownloadCancelled()
+
     def _download_ollama_runtime(self) -> None:
+        self._check_cancelled()
         existing = ollama_runtime.executable()
         if existing is not None:
             self.status.emit(f"Using existing Ollama runtime: {existing}")
@@ -261,6 +277,7 @@ class ModelDownloadWorker(QThread):
         )
 
         def report_progress(downloaded: int, total: int) -> None:
+            self._check_cancelled()
             if total > 0:
                 self.progress.emit(round(downloaded / total * 15))
 
@@ -270,6 +287,7 @@ class ModelDownloadWorker(QThread):
         self.progress.emit(15)
 
     def _download_hugging_face_models(self) -> None:
+        self._check_cancelled()
         from huggingface_hub import snapshot_download
         from tqdm.auto import tqdm
 
@@ -288,6 +306,7 @@ class ModelDownloadWorker(QThread):
                     return None
 
                 def update(bar, amount=1):
+                    self._check_cancelled()
                     result = super(ProgressTqdm, bar).update(amount)
                     if bar.total:
                         fraction = min(1.0, bar.n / bar.total)
@@ -299,17 +318,30 @@ class ModelDownloadWorker(QThread):
                 token=self.token,
                 tqdm_class=ProgressTqdm,
             )
+            self._check_cancelled()
             self.progress.emit(round(base + interval))
 
     def _download_demucs_model(self) -> None:
+        self._check_cancelled()
         self.status.emit("Downloading Demucs htdemucs weights")
         self.progress.emit(65)
-        from demucs.pretrained import get_model
-
-        get_model("htdemucs")
+        if getattr(sys, "frozen", False):
+            command = [
+                sys.executable,
+                "--reelsubs-worker",
+                "demucs-download",
+            ]
+        else:
+            command = [
+                sys.executable,
+                "-c",
+                "from demucs.pretrained import get_model; get_model('htdemucs')",
+            ]
+        self._run_download_process(command, "Demucs model download", 65)
         self.progress.emit(75)
 
     def _download_ollama_model(self) -> None:
+        self._check_cancelled()
         executable = ollama_runtime.executable()
         if executable is None:
             raise RuntimeError(
@@ -325,23 +357,66 @@ class ModelDownloadWorker(QThread):
                 environment["OLLAMA_MODELS"] = str(
                     ollama_runtime.models_directory()
                 )
-            process = subprocess.Popen(
+            self._run_download_process(
                 [executable, "pull", reelsubs_core.OLLAMA_MODEL],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                bufsize=0,
-                env=environment,
+                "ollama pull",
+                75,
+                environment=environment,
             )
-            if process.stdout is None:
-                raise RuntimeError("Could not read Ollama download progress.")
 
-            pending = bytearray()
-            last_output = ""
-            while chunk := os.read(process.stdout.fileno(), 4096):
+    def _run_download_process(
+        self,
+        command: list[str],
+        description: str,
+        progress_base: int,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> None:
+        self._check_cancelled()
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            env=environment,
+            **reelsubs_core.process_group_kwargs(),
+        )
+        self.process = process
+        chunks: queue.Queue[bytes | None] = queue.Queue()
+        if process.stdout is None:
+            self.process = None
+            reelsubs_core.terminate_process_group(process)
+            raise RuntimeError(f"Could not read {description} progress.")
+
+        def read_output() -> None:
+            assert process.stdout is not None
+            try:
+                while chunk := process.stdout.read(4096):
+                    chunks.put(chunk)
+            finally:
+                chunks.put(None)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        pending = bytearray()
+        last_output = ""
+        reader_finished = False
+        try:
+            self._check_cancelled()
+            while not reader_finished:
+                self._check_cancelled()
+                try:
+                    chunk = chunks.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if chunk is None:
+                    reader_finished = True
+                    continue
                 pending.extend(chunk)
                 while b"\n" in pending or b"\r" in pending:
                     newline_positions = [
-                        position for marker in (b"\n", b"\r")
+                        position
+                        for marker in (b"\n", b"\r")
                         if (position := pending.find(marker)) >= 0
                     ]
                     end = min(newline_positions)
@@ -354,7 +429,7 @@ class ModelDownloadWorker(QThread):
                         match = re.search(r"(\d+(?:\.\d+)?)%", line)
                         if match:
                             self.progress.emit(
-                                75 + round(float(match.group(1)) * 0.25)
+                                progress_base + round(float(match.group(1)) * 0.25)
                             )
                         self.status.emit(line)
             if pending:
@@ -364,10 +439,24 @@ class ModelDownloadWorker(QThread):
                 if last_output:
                     self.status.emit(last_output)
             result = process.wait()
+            self._check_cancelled()
             if result:
                 raise RuntimeError(
-                    f"ollama pull failed with exit code {result}: {last_output}"
+                    f"{description} failed with exit code {result}: {last_output}"
                 )
+        finally:
+            if process.poll() is None or self.cancel_event.is_set():
+                reelsubs_core.terminate_process_group(process)
+            else:
+                process.wait()
+            reader.join()
+            if process.stdout is not None:
+                process.stdout.close()
+            self.process = None
+
+
+class DownloadCancelled(RuntimeError):
+    pass
 
 
 class SetupWizardDialog(QDialog):
@@ -385,6 +474,7 @@ class SetupWizardDialog(QDialog):
         self.access_accepted = access_accepted
         self.mode = mode
         self.worker: ModelDownloadWorker | None = None
+        self.close_after_downloads = False
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("1 / Check this computer"))
@@ -466,9 +556,13 @@ class SetupWizardDialog(QDialog):
         self.download_button.clicked.connect(self._start_downloads)
         self.skip_button = QPushButton("Skip for now")
         self.skip_button.clicked.connect(self._skip)
+        self.cancel_button = QPushButton("Cancel downloads")
+        self.cancel_button.clicked.connect(self._cancel_downloads)
+        self.cancel_button.setEnabled(False)
         buttons.addWidget(self.refresh_button)
         buttons.addStretch()
         buttons.addWidget(self.download_button)
+        buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.skip_button)
         layout.addLayout(buttons)
         self._refresh_checks()
@@ -562,6 +656,7 @@ class SetupWizardDialog(QDialog):
         self.download_button.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.skip_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
         self.progress_bar.setValue(0)
         self.log.clear()
         self.status.setText("Starting model downloads…")
@@ -574,6 +669,7 @@ class SetupWizardDialog(QDialog):
         self.worker.progress.connect(self.progress_bar.setValue)
         self.worker.succeeded.connect(self._on_success)
         self.worker.failed.connect(self._on_failure)
+        self.worker.cancelled.connect(self._on_cancelled)
         self.worker.finished.connect(self._on_thread_finished)
         self.worker.start()
 
@@ -600,13 +696,28 @@ class SetupWizardDialog(QDialog):
         self.log.appendPlainText(message)
         self.download_button.setText("Retry downloads")
 
+    def _on_cancelled(self) -> None:
+        self.status.setText("Model downloads cancelled. You can safely close or retry.")
+        self.log.appendPlainText("Model downloads cancelled.")
+        self.download_button.setText("Retry downloads")
+
     def _on_thread_finished(self) -> None:
         self.download_button.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.skip_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
         if self.worker is not None:
             self.worker.deleteLater()
             self.worker = None
+        if self.close_after_downloads:
+            self.close_after_downloads = False
+            self.reject()
+
+    def _cancel_downloads(self) -> None:
+        if self.worker is not None:
+            self.worker.request_cancel()
+            self.cancel_button.setEnabled(False)
+            self.status.setText("Cancelling model downloads; waiting for cleanup…")
 
     def _skip(self) -> None:
         try:
@@ -619,11 +730,50 @@ class SetupWizardDialog(QDialog):
             )
         self.reject()
 
-    def closeEvent(self, event: QCloseEvent) -> None:
-        if self.worker is not None and self.worker.isRunning():
-            event.ignore()
-            self.status.setText(
-                "Model downloads are active. Wait for them to finish before closing."
+    def _active_download_worker(self) -> bool:
+        return self.worker is not None and self.worker.isRunning()
+
+    def reject(self) -> None:
+        if self._active_download_worker():
+            if self.close_after_downloads:
+                return
+            response = QMessageBox.question(
+                self,
+                "Model downloads are active",
+                "Cancel the active model downloads and wait for them to stop "
+                "before closing setup?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
             )
+            if response != QMessageBox.Yes:
+                return
+            if not self._active_download_worker():
+                super().reject()
+                return
+            self.close_after_downloads = True
+            self._cancel_downloads()
+            return
+        super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._active_download_worker():
+            event.ignore()
+            if self.close_after_downloads:
+                return
+            response = QMessageBox.question(
+                self,
+                "Model downloads are active",
+                "Cancel the active model downloads and wait for them to stop "
+                "before closing setup?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if response == QMessageBox.Yes:
+                if not self._active_download_worker():
+                    event.accept()
+                    super().closeEvent(event)
+                    return
+                self.close_after_downloads = True
+                self._cancel_downloads()
             return
         super().closeEvent(event)

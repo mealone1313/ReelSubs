@@ -16,6 +16,7 @@ import reelsubs_core
 from setup_wizard import SetupWizardDialog
 from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
+    QCloseEvent,
     QDesktopServices,
     QDragEnterEvent,
     QDragMoveEvent,
@@ -174,6 +175,8 @@ class ReelSubsApp(QMainWindow):
         super().__init__(parent)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.cancel_event: threading.Event | None = None
+        self.worker_thread: threading.Thread | None = None
+        self.close_after_processing = False
         self.video_paths: list[Path] = []
         self.output_directory = ""
         self.colors = reelsubs_core.LIGHT_COLORS
@@ -691,10 +694,13 @@ class ReelSubsApp(QMainWindow):
         self.folder_button.clicked.connect(self._choose_folder)
         self.setup_button = QPushButton("Setup / model downloads…")
         self.setup_button.clicked.connect(self._show_setup_wizard)
+        self.diagnostics_button = QPushButton("Open diagnostics…")
+        self.diagnostics_button.clicked.connect(self._open_diagnostics)
         footer.addWidget(self.progress, 1)
         footer.addWidget(self.start_button)
         footer.addWidget(self.folder_button)
         footer.addWidget(self.setup_button)
+        footer.addWidget(self.diagnostics_button)
         self.dark_mode_toggle = QCheckBox("Electric mode")
         footer.addWidget(self.dark_mode_toggle)
         self.dark_mode_toggle.toggled.connect(self._toggle_dark_mode)
@@ -923,6 +929,21 @@ class ReelSubsApp(QMainWindow):
                 self,
                 "Could not open reference library",
                 f"Open this folder manually:\n{library}\n\n{error}",
+            )
+
+    def _open_diagnostics(self) -> None:
+        directory = reelsubs_core.diagnostics_directory()
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory.chmod(0o700)
+            reelsubs_core.cleanup_diagnostic_bundles(directory)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+                raise OSError("The desktop folder opener rejected the request.")
+        except OSError as error:
+            QMessageBox.critical(
+                self,
+                "Could not open diagnostics",
+                f"Open this folder manually:\n{directory}\n\n{error}",
             )
 
     def process_folder(self, folder: Path) -> None:
@@ -1257,11 +1278,12 @@ class ReelSubsApp(QMainWindow):
         )
         if diarization != default_diarization:
             worker_args += (diarization,)
-        threading.Thread(
+        self.worker_thread = threading.Thread(
             target=standard_pipeline.process_batch,
             args=worker_args,
             daemon=True,
-        ).start()
+        )
+        self.worker_thread.start()
 
     def _cancel_processing(self) -> None:
         cancel_event = getattr(self, "cancel_event", None)
@@ -1280,16 +1302,52 @@ class ReelSubsApp(QMainWindow):
         self.log.appendPlainText(text)
         self.log.ensureCursorVisible()
 
+    def _processing_active(self) -> bool:
+        worker = getattr(self, "worker_thread", None)
+        return (
+            getattr(self, "cancel_event", None) is not None
+            or (worker is not None and worker.is_alive())
+        )
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if not self._processing_active():
+            self.timer.stop()
+            event.accept()
+            super().closeEvent(event)
+            return
+
+        event.ignore()
+        if getattr(self, "close_after_processing", False):
+            return
+        response = QMessageBox.question(
+            self,
+            "Processing is still active",
+            "Cancel the active processing queue and wait for its worker "
+            "processes to stop before closing ReelSubs?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if response != QMessageBox.Yes:
+            self._write_log("Close cancelled; processing will continue.")
+            return
+        if not self._processing_active():
+            self.timer.stop()
+            event.accept()
+            super().closeEvent(event)
+            return
+        self.close_after_processing = True
+        self._cancel_processing()
+
     def _drain_events(self) -> None:
         try:
             while True:
                 kind, message = self.events.get_nowait()
-                if kind == "review_srt":
-                    message["cancel_event"] = getattr(self, "cancel_event", None)
-                    self._review_srt_request(message)
-                    continue
-                self._write_log(str(message))
-                if kind in ("done", "error", "cancelled"):
+                if kind == "worker_stopped":
+                    worker = getattr(self, "worker_thread", None)
+                    if worker is not None and worker is not threading.current_thread():
+                        worker.join()
+                    self.worker_thread = None
+                    self.cancel_event = None
                     self.progress.setRange(0, 1)
                     self.progress.setValue(0)
                     self.start_button.setEnabled(True)
@@ -1298,14 +1356,26 @@ class ReelSubsApp(QMainWindow):
                     if cancel_button is not None:
                         cancel_button.setText("Cancel queue")
                         cancel_button.setEnabled(False)
-                    self.cancel_event = None
-                    if kind == "done":
+                    if getattr(self, "close_after_processing", False):
+                        self.close_after_processing = False
+                        self.close()
+                    continue
+                if kind == "review_srt":
+                    message["cancel_event"] = getattr(self, "cancel_event", None)
+                    self._review_srt_request(message)
+                    continue
+                self._write_log(str(message))
+                if kind in ("done", "error", "cancelled"):
+                    if kind == "done" and not getattr(
+                        self, "close_after_processing", False
+                    ):
                         QMessageBox.information(self, "Complete", str(message))
-                    else:
-                        if kind == "error":
-                            QMessageBox.critical(
-                                self, "Processing failed", str(message)
-                            )
+                    elif kind == "error" and not getattr(
+                        self, "close_after_processing", False
+                    ):
+                        QMessageBox.critical(
+                            self, "Processing failed", str(message)
+                        )
         except queue.Empty:
             pass
 
@@ -1347,9 +1417,24 @@ def main() -> None:
         worker, *worker_arguments = sys.argv[2:]
         sys.argv = [worker, *worker_arguments]
         if worker == "whisperx":
+            import builtins
+            reelsubs_core.ensure_torchaudio_legacy_io()
+            original_print = builtins.print
+
+            def safe_print(*args: Any, **kwargs: Any) -> Any:
+                if args and "Transcript:" in " ".join(map(str, args)):
+                    return None
+                return original_print(*args, **kwargs)
+
+            builtins.print = safe_print
             from whisperx.__main__ import cli
 
             cli()
+            return
+        if worker == "demucs-download":
+            from demucs.pretrained import get_model
+
+            get_model("htdemucs")
             return
         if worker == "demucs":
             import torch

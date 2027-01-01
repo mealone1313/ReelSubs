@@ -45,6 +45,7 @@ electric blue and magenta accents without interrupting the current media queue.
   `whisperx-*`
 - Hugging Face, Whisper, and PyTorch caches in `data/cache`
 - Token and model-access settings in `data/config`
+- Bounded failed-job diagnostics in `data/config/diagnostics`
 - Temporary extracted audio in `data/tmp`
 Approved subtitles are always saved beside their source media. Before approval,
 the verification dialog can open `source.srt` and `final.srt` in the system
@@ -67,6 +68,9 @@ to a temporary scratch directory and deleted after processing. The approved
 final SRT is the only processing file retained beside the source media.
 The source SRT is saved to the reference library only when the user explicitly
 chooses Yes after approval; otherwise it is discarded with the scratch files.
+Failed jobs can retain redacted logs and model/quality metadata, but never
+media, subtitles, reference text, credentials, or model data. The app keeps a
+bounded diagnostic history and provides **Open diagnostics…**.
 
 The Hugging Face token is stored on the drive with owner-only permissions where
 the USB filesystem supports Unix permissions. Protect the drive like a secret,

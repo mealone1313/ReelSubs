@@ -15,6 +15,15 @@ Check these common requirements first:
   pinned Qwen model.
 - At least several gigabytes of cache space are available for model files.
 
+For a failed processing job, copy the **Diagnostic bundle** path shown in the
+error and use **Open diagnostics…** in ReelSubs to inspect it. Bundles are
+stored under `~/.config/ReelSubs/diagnostics/`, or under
+`REELSUB_CONFIG_DIR/diagnostics`, and are automatically bounded by age, count,
+and total size. Review the bundle before sharing it: it contains only
+redacted command metadata, failure-stage details, bounded logs, and
+model/quality metadata. It does not intentionally contain media, subtitles,
+reference text, model files, credentials, tokens, or the full environment.
+
 See [README.md](README.md) for installation, configuration, and mode-specific
 requirements. Report security vulnerabilities privately as described in
 [.github/SECURITY.md](.github/SECURITY.md), not through a public support issue.

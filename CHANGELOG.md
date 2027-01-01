@@ -16,6 +16,7 @@ ReelSubs follows semantic versioning for user-facing releases. Tags use the
 - New SVG and optimized PNG desktop icons.
 - Small, attributed test audio fixtures for Common Voice and CHiME-6 scenarios.
 - Complete Python test discovery in CI and focused packaging regression tests.
+- Bounded, redacted failure diagnostic bundles with an in-app folder action.
 
 ### Fixed
 
@@ -27,6 +28,10 @@ ReelSubs follows semantic versioning for user-facing releases. Tags use the
 - Python 3.11+ requirements are checked consistently by source and USB
   installers.
 - The USB AppImage downloader no longer assumes a user-specific mount path.
+- App shutdown now cancels and waits for active processing and model-download
+  workers instead of leaving owned subprocesses behind.
+- Release assets are assembled and checksum-verified in a draft before an
+  explicit maintainer publication step.
 
 ### Changed
 
@@ -34,6 +39,10 @@ ReelSubs follows semantic versioning for user-facing releases. Tags use the
   licensing, authorship, classifiers, and project links.
 - AppImage and desktop build workflows validate normal main and pull-request
   changes before a release is published.
+- Torch and Torchaudio use one declared version and a platform-aware installer
+  that selects CPU wheels where tested without forcing them onto macOS.
+- USB AppImage downloads require verified `SHA256SUMS` entries and reject
+  draft, prerelease, or incomplete release state.
 
 ## 1.1.3 - 2026-12-26
 

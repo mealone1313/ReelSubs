@@ -2,6 +2,7 @@ import unittest
 import io
 import json
 import os
+import queue
 from pathlib import Path
 import subprocess
 import sys
@@ -9,11 +10,14 @@ import threading
 import io
 import wave
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import reelsubs_core
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
@@ -28,6 +32,7 @@ from reelsubs_core import (
     ensure_pyannote_checkpoint_compatibility,
     ensure_torchaudio_legacy_io,
     check_ollama,
+    cleanup_diagnostic_bundles,
     format_srt_time,
     import_reference_entry,
     is_model_access_accepted,
@@ -36,6 +41,8 @@ from reelsubs_core import (
     proofread_with_ollama,
     pyannote_model_access_error,
     reference_library_entries,
+    redact_command,
+    retain_diagnostic_bundle,
     save_model_access_acceptance,
     save_setup_wizard_dismissed,
     speaker_for_segment,
@@ -320,6 +327,253 @@ class SubtitleHelpersTests(unittest.TestCase):
         app.cancel_button.setText.assert_called_once_with("Stopping…")
         app.cancel_button.setEnabled.assert_called_once_with(False)
         app._write_log.assert_called_once()
+
+    def test_diagnostic_bundle_keeps_only_redacted_failure_artifacts(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / "work"
+            work.mkdir()
+            (work / "extract.log").write_text(
+                "Authorization=Bearer hf_secretvalue /tmp/private-recording.mp4",
+                encoding="utf-8",
+            )
+            (work / "private.wav").write_bytes(b"audio")
+            (work / "source.srt").write_text("private transcript", encoding="utf-8")
+            (work / "quality_report.json").write_text(
+                '{"warnings": ["short cue"], "mode": "full"}',
+                encoding="utf-8",
+            )
+            (work / "model_versions.json").write_text(
+                '{"whisperx": "large-v3"}',
+                encoding="utf-8",
+            )
+            (work / "command_metadata.jsonl").write_text(
+                '{"command": ["ffmpeg", "<media-file>"]}\n',
+                encoding="utf-8",
+            )
+
+            bundle = retain_diagnostic_bundle(
+                work,
+                RuntimeError("token=supersecret"),
+                profile="balanced",
+                mode="full",
+                stage="audio extraction",
+                directory=root / "diagnostics",
+            )
+            retained = "\n".join(
+                path.read_text(encoding="utf-8")
+                for path in bundle.rglob("*")
+                if path.is_file()
+            )
+
+            self.assertIn("audio extraction", retained)
+            self.assertNotIn("supersecret", retained)
+            self.assertNotIn("hf_secretvalue", retained)
+            self.assertNotIn("private transcript", retained)
+            self.assertFalse(any(path.suffix == ".wav" for path in bundle.rglob("*")))
+            self.assertFalse(any(path.suffix == ".srt" for path in bundle.rglob("*")))
+            self.assertTrue((bundle / "logs" / "00-extract.log").is_file())
+
+    def test_diagnostic_command_redacts_paths_and_tokens(self):
+        command = redact_command(
+            [
+                "/opt/ReelSubs/ffmpeg",
+                "--token",
+                "hf_private",
+                "-i",
+                "/home/user/private recording.mp4",
+                "/tmp/work/output.wav",
+            ]
+        )
+        self.assertEqual(command[0], "ffmpeg")
+        self.assertEqual(command[2], "[redacted]")
+        self.assertIn("<media-file>", command)
+        self.assertIn("<audio-file>", command)
+        self.assertNotIn("private recording.mp4", " ".join(command))
+
+    def test_diagnostic_redaction_preserves_json_and_quoted_paths(self):
+        redacted = reelsubs_core.redact_diagnostic_text(
+            '{"api_key": "private-key", "access_token":"abc123", '
+            '"path": "/Volumes/My Drive/secret recording.mp4"}'
+        )
+        parsed = json.loads(redacted)
+        self.assertEqual(parsed["api_key"], "[redacted]")
+        self.assertEqual(parsed["access_token"], "[redacted]")
+        self.assertEqual(parsed["path"], "<private-path>")
+        self.assertNotIn("private-key", redacted)
+        self.assertNotIn("secret recording.mp4", redacted)
+
+    def test_diagnostic_redaction_omits_transcript_content(self):
+        redacted = reelsubs_core.redact_diagnostic_text(
+            "Detected language: en\nTranscript: private spoken words\nDone\n"
+        )
+        self.assertNotIn("private spoken words", redacted)
+        self.assertIn("[transcript omitted]", redacted)
+
+    def test_diagnostic_tail_reader_bounds_large_logs(self):
+        with TemporaryDirectory() as directory:
+            log_path = Path(directory) / "large.log"
+            log_path.write_text(
+                "x" * 100_000 + "\nlast record\n" + "y" * 1000,
+                encoding="utf-8",
+            )
+            text = reelsubs_core._read_bounded_tail(log_path, max_bytes=2048)
+
+            self.assertLessEqual(len(text.encode("utf-8")), 2048)
+            self.assertIn("last record", text)
+            self.assertFalse(text.startswith("x"))
+
+    def test_retention_path_survives_pruning_error(self):
+        with TemporaryDirectory() as directory:
+            with patch.object(
+                reelsubs_core,
+                "cleanup_diagnostic_bundles",
+                side_effect=OSError("busy"),
+            ):
+                bundle = retain_diagnostic_bundle(
+                    None,
+                    RuntimeError("failed"),
+                    profile="balanced",
+                    mode="source",
+                    directory=Path(directory),
+                )
+            self.assertTrue(bundle.is_dir())
+
+    def test_diagnostic_cleanup_bounds_age_count_and_size(self):
+        with TemporaryDirectory() as directory:
+            diagnostics = Path(directory)
+            now = datetime.now(timezone.utc)
+            for index, age_days in enumerate((40, 2, 1, 0)):
+                bundle = diagnostics / f"failure-{index}"
+                bundle.mkdir()
+                (bundle / "summary.json").write_bytes(b"x" * (index + 1))
+                timestamp = (now - timedelta(days=age_days)).timestamp()
+                os.utime(bundle, (timestamp, timestamp))
+
+            removed = cleanup_diagnostic_bundles(
+                diagnostics,
+                now=now,
+                max_bundles=2,
+                max_total_bytes=5,
+            )
+
+            self.assertTrue(removed)
+            self.assertFalse((diagnostics / "failure-0").exists())
+            self.assertLessEqual(
+                sum(
+                    path.stat().st_size
+                    for path in diagnostics.rglob("*")
+                    if path.is_file()
+                ),
+                5,
+            )
+
+    def test_close_waits_for_processing_cleanup_when_cancelled(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.cancel_event = threading.Event()
+        app.worker_thread = Mock(is_alive=Mock(return_value=True))
+        app.cancel_button = Mock()
+        app.close_after_processing = False
+        app._write_log = Mock()
+        event = Mock()
+
+        with patch("reelsubs_qt.QMessageBox.question", return_value=QMessageBox.Yes):
+            ReelSubsApp.closeEvent(app, event)
+
+        event.ignore.assert_called_once_with()
+        self.assertTrue(app.cancel_event.is_set())
+        self.assertTrue(app.close_after_processing)
+        app.cancel_button.setText.assert_called_once_with("Stopping…")
+
+    def test_close_can_keep_processing_open(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.cancel_event = threading.Event()
+        app.worker_thread = Mock(is_alive=Mock(return_value=True))
+        app.close_after_processing = False
+        app._write_log = Mock()
+        event = Mock()
+
+        with patch("reelsubs_qt.QMessageBox.question", return_value=QMessageBox.No):
+            ReelSubsApp.closeEvent(app, event)
+
+        event.ignore.assert_called_once_with()
+        self.assertFalse(app.cancel_event.is_set())
+        self.assertFalse(app.close_after_processing)
+
+    def test_close_accepts_if_processing_finishes_during_prompt(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.cancel_event = None
+        worker = Mock()
+        worker.is_alive.side_effect = [True, False]
+        app.worker_thread = worker
+        app.close_after_processing = False
+        app._write_log = Mock()
+        app.timer = Mock()
+        event = Mock()
+
+        with (
+            patch("reelsubs_qt.QMessageBox.question", return_value=QMessageBox.Yes),
+            patch.object(app, "_processing_active", side_effect=[True, False]),
+            patch("reelsubs_qt.QMainWindow.closeEvent"),
+        ):
+            ReelSubsApp.closeEvent(app, event)
+
+        event.ignore.assert_called_once_with()
+        event.accept.assert_called_once_with()
+        app.timer.stop.assert_called_once_with()
+        self.assertFalse(app.close_after_processing)
+
+    def test_worker_stopped_closes_only_after_cleanup(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.events = queue.Queue()
+        app.events.put(("worker_stopped", ""))
+        worker = Mock()
+        app.worker_thread = worker
+        app.cancel_event = threading.Event()
+        app.close_after_processing = True
+        app.progress = Mock()
+        app.start_button = Mock()
+        app.folder_button = Mock()
+        app.cancel_button = Mock()
+        app.close = Mock()
+        app._write_log = Mock()
+
+        ReelSubsApp._drain_events(app)
+
+        self.assertIsNone(app.worker_thread)
+        self.assertIsNone(app.cancel_event)
+        app.start_button.setEnabled.assert_called_once_with(True)
+        app.folder_button.setEnabled.assert_called_once_with(True)
+        app.close.assert_called_once_with()
+
+    def test_worker_stopped_event_joins_worker_before_clearing(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.events = queue.Queue()
+        app.events.put(("worker_stopped", ""))
+        worker = Mock()
+        app.worker_thread = worker
+        app.cancel_event = threading.Event()
+        app.close_after_processing = False
+        app.progress = Mock()
+        app.start_button = Mock()
+        app.folder_button = Mock()
+        app.cancel_button = Mock()
+        app._write_log = Mock()
+
+        ReelSubsApp._drain_events(app)
+
+        self.assertIsNone(app.worker_thread)
+        worker.join.assert_called_once_with()
 
     def test_cancelled_review_request_does_not_open_dialog(self):
         from reelsubs_qt import ReelSubsApp
@@ -999,9 +1253,11 @@ class InterfaceTests(unittest.TestCase):
         for widget in (
             self.app.media_list, self.app.log, self.app.progress,
             self.app.start_button, self.app.folder_button,
+            self.app.diagnostics_button,
         ):
             with self.subTest(widget=widget):
                 self.assertTrue(widget.isWidgetType())
+        self.assertEqual(self.app.diagnostics_button.text(), "Open diagnostics…")
 
     def test_only_one_processing_pipeline_is_offered(self):
         texts = []

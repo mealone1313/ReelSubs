@@ -40,6 +40,8 @@ preflight() {
         standard_pipeline.py
         requirements.txt
         requirements-whisperx.txt
+        pyproject.toml
+        packaging/install_torch.py
         icons/reelsubs.png
         README.md
         CHANGELOG.md
@@ -76,11 +78,14 @@ mkdir -p "$PROJECT_DIR"
 cp "$SCRIPT_DIR/ollama_runtime.py" "$SCRIPT_DIR/reelsubs_core.py" "$SCRIPT_DIR/reelsubs_qt.py" \
     "$SCRIPT_DIR/setup_wizard.py" "$SCRIPT_DIR/standard_pipeline.py" \
     "$SCRIPT_DIR/requirements.txt" "$SCRIPT_DIR/requirements-whisperx.txt" \
+    "$SCRIPT_DIR/pyproject.toml" \
     "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/CHANGELOG.md" \
     "$SCRIPT_DIR/SUPPORT.md" "$SCRIPT_DIR/LICENSE" \
     "$SCRIPT_DIR/RESPONSIBLE_AI.md" \
     "$PROJECT_DIR/"
 install -d -m 755 "$PROJECT_DIR/packaging"
+install -m 644 "$SCRIPT_DIR/packaging/install_torch.py" \
+    "$PROJECT_DIR/packaging/install_torch.py"
 install -m 644 "$SCRIPT_DIR/packaging/THIRD_PARTY_NOTICES.md" \
     "$PROJECT_DIR/packaging/THIRD_PARTY_NOTICES.md"
 install -d -m 755 "$PROJECT_DIR/icons"
@@ -90,10 +95,12 @@ cd "$PROJECT_DIR"
 python3 -m venv venv
 source venv/bin/activate
 python -m pip install --upgrade pip setuptools wheel
-python -m pip install torch torchaudio
+python packaging/install_torch.py
 python -m pip install -r requirements.txt
 python -m pip check
 python3 -m venv "$PROJECT_DIR/whisperx-venv"
+"$PROJECT_DIR/whisperx-venv/bin/python" "$PROJECT_DIR/packaging/install_torch.py" \
+    --project-file "$PROJECT_DIR/pyproject.toml"
 "$PROJECT_DIR/whisperx-venv/bin/python" -m pip install -r "$PROJECT_DIR/requirements-whisperx.txt"
 "$PROJECT_DIR/whisperx-venv/bin/python" -m pip check
 
