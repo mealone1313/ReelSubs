@@ -13,6 +13,7 @@ import json
 import uuid
 import urllib.request
 import wave
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,13 +88,19 @@ def process_group_kwargs() -> dict[str, Any]:
 def terminate_process_group(
     process: subprocess.Popen[Any], *, timeout: float = 5
 ) -> None:
-    if process.poll() is not None:
-        return
+    group_id = process.pid
     if os.name == "posix":
+        def group_exists() -> bool:
+            try:
+                os.killpg(group_id, 0)
+                return True
+            except ProcessLookupError:
+                return False
+
         try:
-            os.killpg(process.pid, signal.SIGTERM)
+            os.killpg(group_id, signal.SIGTERM)
         except ProcessLookupError:
-            return
+            pass
     elif os.name == "nt":
         taskkill = shutil.which("taskkill")
         if taskkill:
@@ -108,17 +115,33 @@ def terminate_process_group(
     else:
         process.terminate()
 
-    try:
-        process.wait(timeout=timeout)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-
     if os.name == "posix":
+        deadline = time.monotonic() + timeout
+        while process.poll() is None or group_exists():
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        process.poll()
+        if not group_exists():
+            try:
+                process.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+            return
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            os.killpg(group_id, signal.SIGKILL)
         except ProcessLookupError:
             return
+        deadline = time.monotonic() + max(timeout, 1)
+        while process.poll() is None or group_exists():
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        try:
+            process.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            pass
+        return
     elif os.name == "nt":
         taskkill = shutil.which("taskkill")
         if taskkill:
@@ -132,27 +155,48 @@ def terminate_process_group(
             process.kill()
     else:
         process.kill()
-    process.wait()
+    process.wait(timeout=timeout)
 
 
 def diagnostics_directory(config: Path | None = None) -> Path:
     return (config or config_directory()) / "diagnostics"
 
 
-def redact_diagnostic_text(value: Any, *, limit: int | None = None) -> str:
+def redact_diagnostic_text(
+    value: Any,
+    *,
+    limit: int | None = None,
+    private_paths: tuple[Path | str, ...] = (),
+) -> str:
     text = str(value)
+    for private_path in sorted(
+        (str(path).strip() for path in private_paths),
+        key=len,
+        reverse=True,
+    ):
+        if private_path:
+            text = text.replace(private_path, "<private-path>")
     home = str(Path.home())
     if home:
-        text = text.replace(home, "<home>")
+        text = text.replace(home, "<private-path>")
     text = re.sub(
         r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+",
         "Bearer [redacted]",
         text,
     )
+    credential_key = (
+        r"[A-Za-z0-9_.-]*(?:token|api[-_]?key|password|secret|authorization)"
+    )
     text = re.sub(
-        r"(?i)\b(hf_token|hugging_face_hub_token|api[_-]?key|password|secret|"
-        r"authorization|token)(\s*[=:]\s*)[^\s,;]+",
-        r"\1\2[redacted]",
+        rf"(?i)([\"']?{credential_key}[\"']?\s*[:=]\s*)([\"'])(.*?)(\2)",
+        lambda match: (
+            f"{match.group(1)}{match.group(2)}[redacted]{match.group(4)}"
+        ),
+        text,
+    )
+    text = re.sub(
+        rf"(?i)(\b{credential_key}\s*[=:]\s*)[^\s,;}}\]\"']+",
+        r"\1[redacted]",
         text,
     )
     text = re.sub(r"\bhf_[A-Za-z0-9_-]{8,}\b", "[redacted-hf-token]", text)
@@ -161,13 +205,28 @@ def redact_diagnostic_text(value: Any, *, limit: int | None = None) -> str:
         r"\1[redacted]@",
         text,
     )
-    text = re.sub(r"/(?:home|Users)/[^/\s]+/[^\s]+", "<user-path>", text)
     text = re.sub(
-        r"(?i)[A-Z]:\\(?:Users|Documents and Settings)\\[^\\\s]+\\[^\s]+",
-        "<user-path>",
+        r"(?i)([\"'])((?:[A-Za-z]:[\\/]|/(?:home|Users|mnt|media|run/media|Volumes)/)"
+        r".*?)\1",
+        lambda match: f"{match.group(1)}<private-path>{match.group(1)}",
         text,
     )
-    text = re.sub(r"/tmp/[^\s]+", "<temporary-path>", text)
+    text = re.sub(
+        r"(?i)(?:/(?:home|Users|mnt|media|run/media|Volumes)/)[^\n]+",
+        "<private-path>",
+        text,
+    )
+    text = re.sub(
+        r"(?i)[A-Z]:\\[^\r\n]+",
+        "<private-path>",
+        text,
+    )
+    text = re.sub(r"/tmp/[^\r\n]+", "<temporary-path>", text)
+    text = re.sub(
+        r"(?im)^.*\bTranscript\s*:\s.*$",
+        "[transcript omitted]",
+        text,
+    )
     if limit is not None:
         text = text[-limit:]
     return text
@@ -221,6 +280,22 @@ def _write_diagnostic_file(path: Path, content: str) -> None:
         redacted = encoded.decode("utf-8", errors="ignore")
     path.write_text(redacted, encoding="utf-8")
     path.chmod(0o600)
+
+
+def _read_bounded_tail(
+    path: Path, max_bytes: int = DIAGNOSTIC_MAX_FILE_BYTES
+) -> str:
+    with path.open("rb") as stream:
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        stream.seek(max(0, size - max_bytes - 4096))
+        content = stream.read(max_bytes + 4096)
+    if len(content) > max_bytes:
+        content = content[-max_bytes:]
+        newline = content.find(b"\n")
+        if newline >= 0:
+            content = content[newline + 1 :]
+    return content.decode("utf-8", errors="replace")
 
 
 def cleanup_diagnostic_bundles(
@@ -279,6 +354,7 @@ def retain_diagnostic_bundle(
     mode: str,
     stage: str = "processing",
     directory: Path | None = None,
+    private_paths: tuple[Path | str, ...] = (),
 ) -> Path:
     directory = directory or diagnostics_directory()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -303,7 +379,10 @@ def retain_diagnostic_bundle(
             ):
                 if copied_logs >= 8:
                     break
-                text = log_path.read_text(encoding="utf-8", errors="replace")
+                text = _read_bounded_tail(log_path)
+                text = redact_diagnostic_text(
+                    text, private_paths=(work, *private_paths)
+                )
                 _write_diagnostic_file(
                     logs_directory / f"{index:02d}-{log_path.name}", text
                 )
@@ -338,7 +417,11 @@ def retain_diagnostic_bundle(
             "processing_mode": mode,
             "stage": redact_diagnostic_text(stage),
             "error_type": type(error).__name__,
-            "error": redact_diagnostic_text(error, limit=8192),
+            "error": redact_diagnostic_text(
+                error,
+                limit=8192,
+                private_paths=private_paths + ((work,) if work else ()),
+            ),
             "log_count": copied_logs,
         }
         _write_diagnostic_file(
@@ -350,7 +433,10 @@ def retain_diagnostic_bundle(
     finally:
         if staging.exists():
             shutil.rmtree(staging)
-    cleanup_diagnostic_bundles(directory)
+    try:
+        cleanup_diagnostic_bundles(directory)
+    except OSError:
+        pass
     return bundle
 
 

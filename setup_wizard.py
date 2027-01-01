@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -241,8 +242,6 @@ class ModelDownloadWorker(QThread):
 
     def request_cancel(self) -> None:
         self.cancel_event.set()
-        if self.process is not None:
-            reelsubs_core.terminate_process_group(self.process)
 
     def run(self) -> None:
         try:
@@ -326,10 +325,19 @@ class ModelDownloadWorker(QThread):
         self._check_cancelled()
         self.status.emit("Downloading Demucs htdemucs weights")
         self.progress.emit(65)
-        from demucs.pretrained import get_model
-
-        get_model("htdemucs")
-        self._check_cancelled()
+        if getattr(sys, "frozen", False):
+            command = [
+                sys.executable,
+                "--reelsubs-worker",
+                "demucs-download",
+            ]
+        else:
+            command = [
+                sys.executable,
+                "-c",
+                "from demucs.pretrained import get_model; get_model('htdemucs')",
+            ]
+        self._run_download_process(command, "Demucs model download", 65)
         self.progress.emit(75)
 
     def _download_ollama_model(self) -> None:
@@ -349,26 +357,66 @@ class ModelDownloadWorker(QThread):
                 environment["OLLAMA_MODELS"] = str(
                     ollama_runtime.models_directory()
                 )
-            process = subprocess.Popen(
+            self._run_download_process(
                 [executable, "pull", reelsubs_core.OLLAMA_MODEL],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                bufsize=0,
-                env=environment,
-                **reelsubs_core.process_group_kwargs(),
+                "ollama pull",
+                75,
+                environment=environment,
             )
-            self.process = process
-            if process.stdout is None:
-                raise RuntimeError("Could not read Ollama download progress.")
 
-            pending = bytearray()
-            last_output = ""
-            while chunk := os.read(process.stdout.fileno(), 4096):
+    def _run_download_process(
+        self,
+        command: list[str],
+        description: str,
+        progress_base: int,
+        *,
+        environment: dict[str, str] | None = None,
+    ) -> None:
+        self._check_cancelled()
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+            env=environment,
+            **reelsubs_core.process_group_kwargs(),
+        )
+        self.process = process
+        chunks: queue.Queue[bytes | None] = queue.Queue()
+        if process.stdout is None:
+            self.process = None
+            reelsubs_core.terminate_process_group(process)
+            raise RuntimeError(f"Could not read {description} progress.")
+
+        def read_output() -> None:
+            assert process.stdout is not None
+            try:
+                while chunk := process.stdout.read(4096):
+                    chunks.put(chunk)
+            finally:
+                chunks.put(None)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        pending = bytearray()
+        last_output = ""
+        reader_finished = False
+        try:
+            self._check_cancelled()
+            while not reader_finished:
                 self._check_cancelled()
+                try:
+                    chunk = chunks.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if chunk is None:
+                    reader_finished = True
+                    continue
                 pending.extend(chunk)
                 while b"\n" in pending or b"\r" in pending:
                     newline_positions = [
-                        position for marker in (b"\n", b"\r")
+                        position
+                        for marker in (b"\n", b"\r")
                         if (position := pending.find(marker)) >= 0
                     ]
                     end = min(newline_positions)
@@ -381,7 +429,7 @@ class ModelDownloadWorker(QThread):
                         match = re.search(r"(\d+(?:\.\d+)?)%", line)
                         if match:
                             self.progress.emit(
-                                75 + round(float(match.group(1)) * 0.25)
+                                progress_base + round(float(match.group(1)) * 0.25)
                             )
                         self.status.emit(line)
             if pending:
@@ -391,12 +439,20 @@ class ModelDownloadWorker(QThread):
                 if last_output:
                     self.status.emit(last_output)
             result = process.wait()
-            self.process = None
             self._check_cancelled()
             if result:
                 raise RuntimeError(
-                    f"ollama pull failed with exit code {result}: {last_output}"
+                    f"{description} failed with exit code {result}: {last_output}"
                 )
+        finally:
+            if process.poll() is None or self.cancel_event.is_set():
+                reelsubs_core.terminate_process_group(process)
+            else:
+                process.wait()
+            reader.join()
+            if process.stdout is not None:
+                process.stdout.close()
+            self.process = None
 
 
 class DownloadCancelled(RuntimeError):
@@ -674,8 +730,33 @@ class SetupWizardDialog(QDialog):
             )
         self.reject()
 
+    def _active_download_worker(self) -> bool:
+        return self.worker is not None and self.worker.isRunning()
+
+    def reject(self) -> None:
+        if self._active_download_worker():
+            if self.close_after_downloads:
+                return
+            response = QMessageBox.question(
+                self,
+                "Model downloads are active",
+                "Cancel the active model downloads and wait for them to stop "
+                "before closing setup?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if response != QMessageBox.Yes:
+                return
+            if not self._active_download_worker():
+                super().reject()
+                return
+            self.close_after_downloads = True
+            self._cancel_downloads()
+            return
+        super().reject()
+
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        if self._active_download_worker():
             event.ignore()
             if self.close_after_downloads:
                 return
@@ -688,6 +769,10 @@ class SetupWizardDialog(QDialog):
                 QMessageBox.No,
             )
             if response == QMessageBox.Yes:
+                if not self._active_download_worker():
+                    event.accept()
+                    super().closeEvent(event)
+                    return
                 self.close_after_downloads = True
                 self._cancel_downloads()
             return

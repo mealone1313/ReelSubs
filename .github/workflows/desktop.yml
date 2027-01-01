@@ -63,8 +63,12 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             test -f dist/ReelSubs/ReelSubs.exe
+            dist/ReelSubs/ReelSubs.exe --reelsubs-worker whisperx --help \
+              >/dev/null
           else
             test -x dist/ReelSubs/ReelSubs
+            dist/ReelSubs/ReelSubs --reelsubs-worker whisperx --help \
+              >/dev/null
           fi
       - uses: actions/upload-artifact@v4
         with:

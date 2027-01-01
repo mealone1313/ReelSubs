@@ -97,6 +97,17 @@ PROCESSING_MODES: dict[str, dict[str, Any]] = {
 OLLAMA_MAX_RETRIES = 3
 OLLAMA_BASE_BACKOFF_SECONDS = 2
 OLLAMA_CHUNK_SIZE = 80
+WHISPERX_SAFE_OUTPUT_CODE = """
+import builtins
+from whisperx.__main__ import cli
+original_print = builtins.print
+def safe_print(*args, **kwargs):
+    if args and "Transcript:" in " ".join(map(str, args)):
+        return None
+    return original_print(*args, **kwargs)
+builtins.print = safe_print
+cli()
+"""
 
 
 class ProcessingCancelled(RuntimeError):
@@ -374,6 +385,17 @@ def whisperx_executable() -> str:
     return candidate
 
 
+def whisperx_command(executable: str, arguments: list[str]) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [executable, "--reelsubs-worker", "whisperx", *arguments]
+    executable_path = Path(executable).resolve()
+    python_name = "python.exe" if os.name == "nt" else "python"
+    python_path = executable_path.parent / python_name
+    if python_path.is_file():
+        return [str(python_path), "-c", WHISPERX_SAFE_OUTPUT_CODE, *arguments]
+    return [executable, *arguments]
+
+
 def demucs_command(clean_audio: Path, output_directory: Path) -> list[str]:
     if getattr(sys, "frozen", False):
         return [
@@ -425,18 +447,16 @@ def transcribe(
         output = work / name
         output.mkdir()
         log_path = work / f"{name}.log"
-        command = (
-            [executable, "--reelsubs-worker", "whisperx"]
-            if getattr(sys, "frozen", False)
-            else [executable]
-        )
-        command += [str(audio), "--model", WHISPERX_MODEL,
-                   "--device", "cpu", "--compute_type", "int8",
-                   "--batch_size", str(batch_size), "--threads", str(threads),
-                   "--vad_method", "silero", "--task", "transcribe",
-                   "--output_format", "json", "--output_dir", str(output)]
+        arguments = [
+            str(audio), "--model", WHISPERX_MODEL,
+            "--device", "cpu", "--compute_type", "int8",
+            "--batch_size", str(batch_size), "--threads", str(threads),
+            "--vad_method", "silero", "--task", "transcribe",
+            "--output_format", "json", "--output_dir", str(output),
+        ]
         if not align:
-            command.append("--no_align")
+            arguments.append("--no_align")
+        command = whisperx_command(executable, arguments)
         if cancel_event is None:
             run_command(command, "WhisperX", log_path)
         else:
@@ -773,6 +793,7 @@ def process(
                     profile=profile_name,
                     mode=mode_name,
                     stage=stage,
+                    private_paths=(video, output),
                 )
                 setattr(error, "diagnostics_path", diagnostic_path)
             except OSError as diagnostic_error:
@@ -1136,17 +1157,19 @@ def process_batch(
     except ProcessingCancelled:
         gui.events.put(("cancelled", "Processing cancelled."))
     except Exception as error:
-        try:
-            diagnostic_path = reelsubs_core.retain_diagnostic_bundle(
-                None,
-                error,
-                profile=profile,
-                mode=mode,
-                stage="queue initialization",
-            )
-            setattr(error, "diagnostics_path", diagnostic_path)
-        except OSError:
-            pass
+        if not getattr(error, "diagnostics_path", None):
+            try:
+                diagnostic_path = reelsubs_core.retain_diagnostic_bundle(
+                    None,
+                    error,
+                    profile=profile,
+                    mode=mode,
+                    stage="queue initialization",
+                    private_paths=tuple(path for job in jobs for path in job),
+                )
+                setattr(error, "diagnostics_path", diagnostic_path)
+            except OSError:
+                pass
         gui.events.put(
             (
                 "error",

@@ -2,6 +2,7 @@ import tomllib
 import tarfile
 import tempfile
 import os
+import hashlib
 import unittest
 import subprocess
 import runpy
@@ -177,6 +178,66 @@ class PackagingTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("cannot be downloaded unauthenticated", result.stderr)
+
+    def test_usb_downloader_rejects_incomplete_published_release(self):
+        root = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory)
+            metadata = temporary / "release.json"
+            metadata.write_text(
+                '{"tag_name":"v1.2.0","draft":false,"prerelease":false,'
+                '"assets":[{"name":"SHA256SUMS",'
+                '"browser_download_url":"https://example.invalid/checksums"},'
+                '{"name":"ReelSubs-v1.2.0-linux-x86_64.AppImage",'
+                '"browser_download_url":"https://example.invalid/appimage"}]}',
+                encoding="utf-8",
+            )
+            destination = temporary / "usb"
+            destination.mkdir()
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(root / "download-appimage-to-usb.sh"),
+                    "",
+                    str(destination),
+                ],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "REELSUB_RELEASE_API_URL": metadata.as_uri(),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("complete tag-matched", result.stderr)
+
+    def test_usb_downloader_accepts_binary_checksum_separator(self):
+        root = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory)
+            asset = temporary / "ReelSubs-v1.2.0-linux-x86_64.AppImage"
+            asset.write_bytes(b"binary-checksum")
+            manifest = temporary / "SHA256SUMS"
+            digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+            manifest.write_text(f"{digest} *{asset.name}\n", encoding="ascii")
+            destination = temporary / "usb"
+            destination.mkdir()
+
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(root / "download-appimage-to-usb.sh"),
+                    asset.as_uri(),
+                    str(destination),
+                    manifest.as_uri(),
+                ],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

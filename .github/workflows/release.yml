@@ -83,8 +83,33 @@ jobs:
         run: |
           set -euo pipefail
           assets=(release/SHA256SUMS release/ReelSubs-*.AppImage release/ReelSubs-*.zip)
-          if metadata="$(gh release view "$RELEASE_TAG" --json isDraft 2>/dev/null)"; then
-            is_draft="$(python -c 'import json,sys; print(json.load(sys.stdin)["isDraft"])' <<<"$metadata")"
+          if metadata="$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>/dev/null)"; then
+            if ! draft_state="$(
+              DRAFT_METADATA="$metadata" python - "$RELEASE_TAG" <<'PY'
+          import json
+          import os
+          import sys
+
+          release = json.loads(os.environ["DRAFT_METADATA"])
+          tag = sys.argv[1]
+          expected = [
+              "SHA256SUMS",
+              f"ReelSubs-{tag}-linux-x86_64.AppImage",
+              f"ReelSubs-{tag}-macos-arm64.zip",
+              f"ReelSubs-{tag}-windows-x86_64.zip",
+          ]
+          existing = sorted(asset["name"] for asset in release["assets"])
+          if existing and existing != sorted(expected):
+              raise SystemExit(
+                  "Existing draft assets do not match the validated release set: "
+                  + ", ".join(existing)
+              )
+          print(release["isDraft"])
+          PY
+            )"; then
+              exit 1
+            fi
+            is_draft="$draft_state"
             if [[ "$is_draft" != "True" ]]; then
               printf 'Refusing to modify published release %s.\n' "$RELEASE_TAG" >&2
               exit 1

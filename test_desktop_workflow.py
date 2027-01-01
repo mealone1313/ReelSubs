@@ -46,7 +46,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("sha256sum --check SHA256SUMS", release)
         self.assertIn("--draft", release)
         self.assertIn("Refusing to modify published release", release)
+        self.assertIn("Existing draft assets do not match", release)
         self.assertNotIn("draft=false", release)
+
+    def test_desktop_smoke_test_exercises_frozen_whisperx_worker(self):
+        root = Path(__file__).resolve().parent
+        workflow = (root / ".github/workflows/desktop.yml").read_text()
+        self.assertIn("--reelsubs-worker whisperx --help", workflow)
 
 
 if __name__ == "__main__":

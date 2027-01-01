@@ -312,6 +312,57 @@ class OllamaRuntimeTests(unittest.TestCase):
         self.assertTrue(dialog.close_after_downloads)
         dialog._cancel_downloads.assert_called_once_with()
 
+    def test_setup_reject_is_guarded_during_downloads(self):
+        dialog = SetupWizardDialog.__new__(SetupWizardDialog)
+        dialog.worker = Mock(isRunning=Mock(return_value=True))
+        dialog.close_after_downloads = False
+        dialog._cancel_downloads = Mock()
+
+        with patch(
+            "setup_wizard.QMessageBox.question",
+            return_value=QMessageBox.Yes,
+        ), patch("setup_wizard.QDialog.reject") as reject:
+            SetupWizardDialog.reject(dialog)
+
+        reject.assert_not_called()
+        self.assertTrue(dialog.close_after_downloads)
+        dialog._cancel_downloads.assert_called_once_with()
+
+    def test_download_request_cancel_does_not_block_gui_thread(self):
+        worker = ModelDownloadWorker("token")
+        worker.process = Mock()
+
+        with patch(
+            "setup_wizard.reelsubs_core.terminate_process_group"
+        ) as terminate:
+            worker.request_cancel()
+
+        self.assertTrue(worker.cancel_event.is_set())
+        terminate.assert_not_called()
+
+    def test_setup_close_finishes_if_worker_stops_during_prompt(self):
+        dialog = SetupWizardDialog.__new__(SetupWizardDialog)
+        worker = Mock()
+        worker.isRunning.side_effect = [True, False]
+        dialog.worker = worker
+        dialog.close_after_downloads = False
+        dialog._cancel_downloads = Mock()
+        event = Mock()
+
+        with (
+            patch(
+                "setup_wizard.QMessageBox.question",
+                return_value=QMessageBox.Yes,
+            ),
+            patch.object(dialog, "_active_download_worker", side_effect=[True, False]),
+            patch("setup_wizard.QDialog.closeEvent"),
+        ):
+            SetupWizardDialog.closeEvent(dialog, event)
+
+        event.ignore.assert_called_once_with()
+        event.accept.assert_called_once_with()
+        dialog._cancel_downloads.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

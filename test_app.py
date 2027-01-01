@@ -17,6 +17,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import reelsubs_core
+
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
@@ -389,6 +391,54 @@ class SubtitleHelpersTests(unittest.TestCase):
         self.assertIn("<audio-file>", command)
         self.assertNotIn("private recording.mp4", " ".join(command))
 
+    def test_diagnostic_redaction_preserves_json_and_quoted_paths(self):
+        redacted = reelsubs_core.redact_diagnostic_text(
+            '{"api_key": "private-key", "access_token":"abc123", '
+            '"path": "/Volumes/My Drive/secret recording.mp4"}'
+        )
+        parsed = json.loads(redacted)
+        self.assertEqual(parsed["api_key"], "[redacted]")
+        self.assertEqual(parsed["access_token"], "[redacted]")
+        self.assertEqual(parsed["path"], "<private-path>")
+        self.assertNotIn("private-key", redacted)
+        self.assertNotIn("secret recording.mp4", redacted)
+
+    def test_diagnostic_redaction_omits_transcript_content(self):
+        redacted = reelsubs_core.redact_diagnostic_text(
+            "Detected language: en\nTranscript: private spoken words\nDone\n"
+        )
+        self.assertNotIn("private spoken words", redacted)
+        self.assertIn("[transcript omitted]", redacted)
+
+    def test_diagnostic_tail_reader_bounds_large_logs(self):
+        with TemporaryDirectory() as directory:
+            log_path = Path(directory) / "large.log"
+            log_path.write_text(
+                "x" * 100_000 + "\nlast record\n" + "y" * 1000,
+                encoding="utf-8",
+            )
+            text = reelsubs_core._read_bounded_tail(log_path, max_bytes=2048)
+
+            self.assertLessEqual(len(text.encode("utf-8")), 2048)
+            self.assertIn("last record", text)
+            self.assertFalse(text.startswith("x"))
+
+    def test_retention_path_survives_pruning_error(self):
+        with TemporaryDirectory() as directory:
+            with patch.object(
+                reelsubs_core,
+                "cleanup_diagnostic_bundles",
+                side_effect=OSError("busy"),
+            ):
+                bundle = retain_diagnostic_bundle(
+                    None,
+                    RuntimeError("failed"),
+                    profile="balanced",
+                    mode="source",
+                    directory=Path(directory),
+                )
+            self.assertTrue(bundle.is_dir())
+
     def test_diagnostic_cleanup_bounds_age_count_and_size(self):
         with TemporaryDirectory() as directory:
             diagnostics = Path(directory)
@@ -454,13 +504,39 @@ class SubtitleHelpersTests(unittest.TestCase):
         self.assertFalse(app.cancel_event.is_set())
         self.assertFalse(app.close_after_processing)
 
+    def test_close_accepts_if_processing_finishes_during_prompt(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.cancel_event = None
+        worker = Mock()
+        worker.is_alive.side_effect = [True, False]
+        app.worker_thread = worker
+        app.close_after_processing = False
+        app._write_log = Mock()
+        app.timer = Mock()
+        event = Mock()
+
+        with (
+            patch("reelsubs_qt.QMessageBox.question", return_value=QMessageBox.Yes),
+            patch.object(app, "_processing_active", side_effect=[True, False]),
+            patch("reelsubs_qt.QMainWindow.closeEvent"),
+        ):
+            ReelSubsApp.closeEvent(app, event)
+
+        event.ignore.assert_called_once_with()
+        event.accept.assert_called_once_with()
+        app.timer.stop.assert_called_once_with()
+        self.assertFalse(app.close_after_processing)
+
     def test_worker_stopped_closes_only_after_cleanup(self):
         from reelsubs_qt import ReelSubsApp
 
         app = ReelSubsApp.__new__(ReelSubsApp)
         app.events = queue.Queue()
         app.events.put(("worker_stopped", ""))
-        app.worker_thread = Mock()
+        worker = Mock()
+        app.worker_thread = worker
         app.cancel_event = threading.Event()
         app.close_after_processing = True
         app.progress = Mock()
@@ -477,6 +553,27 @@ class SubtitleHelpersTests(unittest.TestCase):
         app.start_button.setEnabled.assert_called_once_with(True)
         app.folder_button.setEnabled.assert_called_once_with(True)
         app.close.assert_called_once_with()
+
+    def test_worker_stopped_event_joins_worker_before_clearing(self):
+        from reelsubs_qt import ReelSubsApp
+
+        app = ReelSubsApp.__new__(ReelSubsApp)
+        app.events = queue.Queue()
+        app.events.put(("worker_stopped", ""))
+        worker = Mock()
+        app.worker_thread = worker
+        app.cancel_event = threading.Event()
+        app.close_after_processing = False
+        app.progress = Mock()
+        app.start_button = Mock()
+        app.folder_button = Mock()
+        app.cancel_button = Mock()
+        app._write_log = Mock()
+
+        ReelSubsApp._drain_events(app)
+
+        self.assertIsNone(app.worker_thread)
+        worker.join.assert_called_once_with()
 
     def test_cancelled_review_request_does_not_open_dialog(self):
         from reelsubs_qt import ReelSubsApp

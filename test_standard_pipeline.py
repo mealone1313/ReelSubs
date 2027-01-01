@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 
 import standard_pipeline as pipeline
+import reelsubs_core
 
 
 class StandardPipelineTests(unittest.TestCase):
@@ -56,6 +57,56 @@ class StandardPipelineTests(unittest.TestCase):
                     cancel_event,
                 )
         popen.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups only")
+    def test_terminate_process_group_stops_surviving_child_after_leader_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "pid"
+            child_code = (
+                "import pathlib,signal,time; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                f"pathlib.Path({str(marker)!r}).write_text(str(__import__('os').getpid())); "
+                "time.sleep(10)"
+            )
+            leader = pipeline.subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    f"import subprocess,sys; subprocess.Popen([sys.executable,'-c',{child_code!r}])",
+                ],
+                start_new_session=True,
+            )
+            leader.wait(timeout=2)
+            for _ in range(50):
+                if marker.exists():
+                    break
+                time.sleep(0.02)
+            self.assertTrue(marker.exists())
+
+            reelsubs_core.terminate_process_group(leader, timeout=0.2)
+
+            child_pid = int(marker.read_text())
+            for _ in range(50):
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("SIGTERM-resistant child survived process-group cleanup.")
+
+    def test_whisperx_command_suppresses_transcript_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "whisperx"
+            python = Path(directory) / "python"
+            executable.touch()
+            python.touch()
+            command = pipeline.whisperx_command(
+                str(executable), ["/audio.wav", "--model", "large-v3"]
+            )
+
+        self.assertEqual(command[0], str(python))
+        self.assertIn("Transcript:", command[2])
 
     def test_diarization_settings_validate_counts_and_ranges(self):
         settings = pipeline.diarization_settings(

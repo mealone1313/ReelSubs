@@ -1330,6 +1330,11 @@ class ReelSubsApp(QMainWindow):
         if response != QMessageBox.Yes:
             self._write_log("Close cancelled; processing will continue.")
             return
+        if not self._processing_active():
+            self.timer.stop()
+            event.accept()
+            super().closeEvent(event)
+            return
         self.close_after_processing = True
         self._cancel_processing()
 
@@ -1338,6 +1343,9 @@ class ReelSubsApp(QMainWindow):
             while True:
                 kind, message = self.events.get_nowait()
                 if kind == "worker_stopped":
+                    worker = getattr(self, "worker_thread", None)
+                    if worker is not None and worker is not threading.current_thread():
+                        worker.join()
                     self.worker_thread = None
                     self.cancel_event = None
                     self.progress.setRange(0, 1)
@@ -1409,9 +1417,24 @@ def main() -> None:
         worker, *worker_arguments = sys.argv[2:]
         sys.argv = [worker, *worker_arguments]
         if worker == "whisperx":
+            import builtins
+            reelsubs_core.ensure_torchaudio_legacy_io()
+            original_print = builtins.print
+
+            def safe_print(*args: Any, **kwargs: Any) -> Any:
+                if args and "Transcript:" in " ".join(map(str, args)):
+                    return None
+                return original_print(*args, **kwargs)
+
+            builtins.print = safe_print
             from whisperx.__main__ import cli
 
             cli()
+            return
+        if worker == "demucs-download":
+            from demucs.pretrained import get_model
+
+            get_model("htdemucs")
             return
         if worker == "demucs":
             import torch

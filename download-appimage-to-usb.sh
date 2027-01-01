@@ -115,23 +115,21 @@ if release.get("prerelease"):
     )
 
 assets = release.get("assets", [])
-appimages = [
-    item
-    for item in assets
-    if item.get("name", "").endswith("-linux-x86_64.AppImage")
+expected_names = [
+    "SHA256SUMS",
+    f"ReelSubs-{tag}-linux-x86_64.AppImage",
+    f"ReelSubs-{tag}-macos-arm64.zip",
+    f"ReelSubs-{tag}-windows-x86_64.zip",
 ]
-manifests = [
-    item
-    for item in assets
-    if item.get("name") == "SHA256SUMS"
-]
-if len(appimages) != 1 or len(manifests) != 1:
+actual_names = sorted(str(item.get("name") or "") for item in assets)
+if actual_names != sorted(expected_names):
     raise SystemExit(
-        f"Release {tag} is not ready: expected exactly one Linux x86-64 "
-        "AppImage and one SHA256SUMS manifest."
+        f"Release {tag} is not ready: expected the complete tag-matched "
+        "AppImage, desktop archives, and SHA256SUMS asset set."
     )
-appimage = appimages[0]
-manifest = manifests[0]
+by_name = {item["name"]: item for item in assets}
+appimage = by_name[expected_names[1]]
+manifest = by_name["SHA256SUMS"]
 print(appimage["name"])
 print(appimage["browser_download_url"])
 print(appimage.get("digest") or "")
@@ -171,8 +169,8 @@ manifest = Path(sys.argv[1]).read_text(encoding="ascii")
 name = sys.argv[2]
 matches = []
 for line in manifest.splitlines():
-    match = re.fullmatch(r"([0-9A-Fa-f]{64})  \*?(.+)", line)
-    if match and match.group(2) == name:
+    match = re.fullmatch(r"([0-9A-Fa-f]{64}) ([ *])(.+)", line)
+    if match and match.group(3) == name:
         matches.append(match.group(1).lower())
 if len(matches) != 1:
     raise SystemExit(
