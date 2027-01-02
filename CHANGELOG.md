@@ -17,6 +17,8 @@ ReelSubs follows semantic versioning for user-facing releases. Tags use the
 - Small, attributed test audio fixtures for Common Voice and CHiME-6 scenarios.
 - Complete Python test discovery in CI and focused packaging regression tests.
 - Bounded, redacted failure diagnostic bundles with an in-app folder action.
+- A thumbnail media picker with five remembered icon sizes and drag-to-select
+  multi-file selection.
 
 ### Fixed
 

@@ -14,7 +14,17 @@ from typing import Any, Callable
 
 import reelsubs_core
 from setup_wizard import SetupWizardDialog
-from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
+from PySide6.QtCore import (  # pyright: ignore[reportMissingImports]
+    QEvent,
+    QItemSelectionModel,
+    QMimeData,
+    QRect,
+    QSettings,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+)
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QCloseEvent,
     QDesktopServices,
@@ -22,6 +32,7 @@ from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QDragMoveEvent,
     QDropEvent,
     QIcon,
+    QMouseEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,6 +49,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListView,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -45,7 +57,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
+    QRubberBand,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -65,6 +79,192 @@ def dropped_local_paths(mime_data: QMimeData) -> list[Path]:
 
 def has_dropped_local_files(mime_data: QMimeData) -> bool:
     return any(url.isLocalFile() and url.toLocalFile() for url in mime_data.urls())
+
+
+class MediaFileDialog(QFileDialog):
+    THUMBNAIL_SIZES = (48, 64, 96, 128, 160)
+    THUMBNAIL_LABELS = ("Smallest", "Small", "Medium", "Large", "Largest")
+    THUMBNAIL_SETTING = "file-picker/thumbnail-size-index"
+
+    def __init__(
+        self,
+        title: str,
+        directory: str,
+        name_filter: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent, title, directory, name_filter)
+        self.setAcceptMode(QFileDialog.AcceptOpen)
+        self.setFileMode(QFileDialog.ExistingFiles)
+        self.setOption(QFileDialog.DontUseNativeDialog, True)
+        self.setOption(QFileDialog.ReadOnly, True)
+
+        self.file_view = next(
+            (
+                view
+                for view in self.findChildren(QListView)
+                if view.objectName() == "listView"
+            ),
+            None,
+        )
+        self._marquee_start = None
+        self._marquee_initial_selection = []
+        self._marquee_additive = False
+        self._marquee = None
+        if self.file_view is not None:
+            self._configure_file_view()
+            viewport = self.file_view.viewport()
+            viewport.installEventFilter(self)
+            self._marquee = QRubberBand(QRubberBand.Rectangle, viewport)
+
+        toolbar = QWidget()
+        toolbar.setObjectName("thumbnailToolbar")
+        toolbar_layout = QHBoxLayout(toolbar)
+        toolbar_layout.setContentsMargins(8, 4, 8, 4)
+        toolbar_layout.setSpacing(8)
+        toolbar_layout.addWidget(QLabel("Thumbnail size"))
+
+        self.thumbnail_decrease = QPushButton("−")
+        self.thumbnail_decrease.setObjectName("thumbnailDecrease")
+        self.thumbnail_decrease.setAccessibleName("Decrease thumbnail size")
+        toolbar_layout.addWidget(self.thumbnail_decrease)
+
+        self.thumbnail_size = QSlider(Qt.Horizontal)
+        self.thumbnail_size.setObjectName("thumbnailSize")
+        self.thumbnail_size.setRange(0, len(self.THUMBNAIL_SIZES) - 1)
+        self.thumbnail_size.setPageStep(1)
+        self.thumbnail_size.setTickInterval(1)
+        self.thumbnail_size.setTickPosition(QSlider.TicksBelow)
+        self.thumbnail_size.setAccessibleName("Thumbnail size")
+        toolbar_layout.addWidget(self.thumbnail_size, 1)
+
+        self.thumbnail_increase = QPushButton("+")
+        self.thumbnail_increase.setObjectName("thumbnailIncrease")
+        self.thumbnail_increase.setAccessibleName("Increase thumbnail size")
+        toolbar_layout.addWidget(self.thumbnail_increase)
+
+        self.thumbnail_size_label = QLabel()
+        self.thumbnail_size_label.setMinimumWidth(72)
+        toolbar_layout.addWidget(self.thumbnail_size_label)
+
+        layout = self.layout()
+        if isinstance(layout, QGridLayout):
+            layout.addWidget(toolbar, layout.rowCount(), 0, 1, layout.columnCount())
+
+        self.thumbnail_decrease.clicked.connect(
+            lambda: self.thumbnail_size.setValue(self.thumbnail_size.value() - 1)
+        )
+        self.thumbnail_increase.clicked.connect(
+            lambda: self.thumbnail_size.setValue(self.thumbnail_size.value() + 1)
+        )
+        self.thumbnail_size.valueChanged.connect(self._set_thumbnail_size)
+
+        settings = QSettings("ReelSubs", "ReelSubs")
+        stored_index = settings.value(self.THUMBNAIL_SETTING, 2)
+        try:
+            initial_index = int(stored_index)
+        except (TypeError, ValueError):
+            initial_index = 2
+        self.thumbnail_size.setValue(
+            max(0, min(initial_index, len(self.THUMBNAIL_SIZES) - 1))
+        )
+        self._set_thumbnail_size(self.thumbnail_size.value())
+
+    def _configure_file_view(self) -> None:
+        assert self.file_view is not None
+        self.file_view.setViewMode(QListView.IconMode)
+        self.file_view.setFlow(QListView.LeftToRight)
+        self.file_view.setWrapping(True)
+        self.file_view.setResizeMode(QListView.Adjust)
+        self.file_view.setMovement(QListView.Static)
+        self.file_view.setWordWrap(True)
+        self.file_view.setTextElideMode(Qt.ElideMiddle)
+        self.file_view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.file_view.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.file_view.setDragEnabled(False)
+        self.file_view.setDragDropMode(QAbstractItemView.NoDragDrop)
+        self.file_view.setSelectionRectVisible(True)
+        self.file_view.setSpacing(8)
+
+    def eventFilter(self, watched: Any, event: QEvent) -> bool:
+        if self.file_view is None or watched is not self.file_view.viewport():
+            return super().eventFilter(watched, event)
+
+        event_type = event.type()
+        if event_type == QEvent.MouseButtonPress:
+            mouse_event = event
+            assert isinstance(mouse_event, QMouseEvent)
+            if (
+                mouse_event.button() == Qt.LeftButton
+                and not self.file_view.indexAt(mouse_event.position().toPoint()).isValid()
+            ):
+                self._marquee_start = mouse_event.position().toPoint()
+                self._marquee_initial_selection = list(
+                    self.file_view.selectionModel().selectedIndexes()
+                )
+                self._marquee_additive = bool(
+                    mouse_event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)
+                )
+            return super().eventFilter(watched, event)
+
+        if event_type == QEvent.MouseMove and self._marquee_start is not None:
+            mouse_event = event
+            assert isinstance(mouse_event, QMouseEvent)
+            end = mouse_event.position().toPoint()
+            rectangle = QRect(self._marquee_start, end).normalized()
+            assert self._marquee is not None
+            self._marquee.setGeometry(rectangle)
+            self._marquee.show()
+            self._select_rectangle(rectangle)
+            return True
+
+        if event_type == QEvent.MouseButtonRelease and self._marquee_start is not None:
+            mouse_event = event
+            assert isinstance(mouse_event, QMouseEvent)
+            if mouse_event.button() == Qt.LeftButton:
+                self._select_rectangle(
+                    QRect(
+                        self._marquee_start,
+                        mouse_event.position().toPoint(),
+                    ).normalized()
+                )
+                self._marquee_start = None
+                self._marquee_initial_selection = []
+                assert self._marquee is not None
+                self._marquee.hide()
+                return True
+
+        return super().eventFilter(watched, event)
+
+    def _select_rectangle(self, rectangle: QRect) -> None:
+        assert self.file_view is not None
+        selection_model = self.file_view.selectionModel()
+        selection_model.clearSelection()
+        flags = QItemSelectionModel.Select | QItemSelectionModel.Rows
+        if self._marquee_additive:
+            for index in self._marquee_initial_selection:
+                selection_model.select(index, flags)
+
+        model = self.file_view.model()
+        root_index = self.file_view.rootIndex()
+        for row in range(model.rowCount(root_index)):
+            index = model.index(row, 0, root_index)
+            if self.file_view.visualRect(index).intersects(rectangle):
+                selection_model.select(index, flags)
+
+    def _set_thumbnail_size(self, index: int) -> None:
+        index = max(0, min(index, len(self.THUMBNAIL_SIZES) - 1))
+        pixels = self.THUMBNAIL_SIZES[index]
+        if self.file_view is not None:
+            self.file_view.setIconSize(QSize(pixels, pixels))
+            self.file_view.setGridSize(QSize(pixels + 44, pixels + 62))
+            self.file_view.viewport().update()
+        self.thumbnail_size_label.setText(self.THUMBNAIL_LABELS[index])
+        self.thumbnail_decrease.setEnabled(index > 0)
+        self.thumbnail_increase.setEnabled(index < len(self.THUMBNAIL_SIZES) - 1)
+        QSettings("ReelSubs", "ReelSubs").setValue(
+            self.THUMBNAIL_SETTING, index
+        )
 
 
 class DropQueue(QFrame):
@@ -318,6 +518,27 @@ class ReelSubsApp(QMainWindow):
             }}
             QComboBox::drop-down {{
                 border: 0;
+            }}
+            QWidget#thumbnailToolbar {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["border"]};
+            }}
+            QPushButton#thumbnailDecrease, QPushButton#thumbnailIncrease {{
+                min-width: 28px;
+                max-width: 28px;
+                padding: 4px;
+            }}
+            QSlider::groove:horizontal {{
+                background: {colors["field"]};
+                border: 1px solid {colors["border"]};
+                height: 4px;
+            }}
+            QSlider::handle:horizontal {{
+                background: {colors["accent"]};
+                border: 1px solid {colors["accent"]};
+                border-radius: 7px;
+                margin: -6px 0;
+                width: 14px;
             }}
             QCheckBox {{
                 color: {colors["text"]};
@@ -828,13 +1049,15 @@ class ReelSubsApp(QMainWindow):
     def _choose_media_files(self) -> tuple[str, ...]:
 
         extensions = " ".join(f"*{suffix}" for suffix in sorted(reelsubs_core.MEDIA_EXTENSIONS))
-        selected, _ = QFileDialog.getOpenFileNames(
-            self,
+        dialog = MediaFileDialog(
             "Add media files",
             str(Path.home()),
             f"Media files ({extensions});;All files (*)",
+            self,
         )
-        return tuple(selected)
+        if dialog.exec() != QDialog.Accepted:
+            return ()
+        return tuple(dialog.selectedFiles())
 
     def _remove_selected(self) -> None:
         selected = self.media_list.curselection()

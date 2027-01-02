@@ -19,8 +19,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import reelsubs_core
 
-from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QSettings, QSize, Qt, QUrl
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QFileDialog,
+    QLabel,
+    QListView,
+    QMessageBox,
+)
 
 from reelsubs_core import (
     __version__,
@@ -54,6 +62,7 @@ from reelsubs_core import (
 )
 from reelsubs_qt import (
     DropQueue,
+    MediaFileDialog,
     MediaQueue,
     ReelSubsApp,
     application_icon_path,
@@ -1385,6 +1394,71 @@ class InterfaceTests(unittest.TestCase):
         self.app._write_log("Processing started")
         self.assertIn("Processing started", self.app.log.toPlainText())
         self.assertTrue(self.app.log.isReadOnly())
+
+    def test_media_file_dialog_supports_thumbnail_sizes_and_marquee_selection(self):
+        settings = QSettings("ReelSubs", "ReelSubs")
+        settings.setValue(MediaFileDialog.THUMBNAIL_SETTING, 2)
+        dialog = MediaFileDialog(
+            "Add media files",
+            str(Path.home()),
+            "Media files (*.mp4 *.wav);;All files (*)",
+        )
+        self.addCleanup(dialog.close)
+
+        self.assertTrue(dialog.testOption(QFileDialog.DontUseNativeDialog))
+        self.assertEqual(dialog.fileMode(), QFileDialog.ExistingFiles)
+        self.assertIsNotNone(dialog.file_view)
+        self.assertEqual(dialog.file_view.viewMode(), QListView.IconMode)
+        self.assertEqual(
+            dialog.file_view.selectionMode(), QAbstractItemView.ExtendedSelection
+        )
+        self.assertTrue(dialog.file_view.isSelectionRectVisible())
+
+        self.assertEqual(dialog.thumbnail_size.minimum(), 0)
+        self.assertEqual(dialog.thumbnail_size.maximum(), 4)
+        self.assertEqual(dialog.file_view.iconSize(), QSize(96, 96))
+        dialog.thumbnail_increase.click()
+        self.assertEqual(dialog.file_view.iconSize(), QSize(128, 128))
+        self.assertEqual(dialog.thumbnail_size_label.text(), "Large")
+        self.assertEqual(
+            settings.value(MediaFileDialog.THUMBNAIL_SETTING, type=int), 3
+        )
+
+    def test_media_file_dialog_selects_files_by_dragging_a_rectangle(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("one.mp4", "two.wav", "three.mp3", "four.mov"):
+                (root / name).touch()
+            dialog = MediaFileDialog(
+                "Add files", directory, "Media files (*.mp4 *.wav *.mp3 *.mov)"
+            )
+            self.addCleanup(dialog.close)
+            dialog.resize(980, 680)
+            dialog.show()
+            QTest.qWait(300)
+
+            view = dialog.file_view
+            self.assertIsNotNone(view)
+            model = view.model()
+            root_index = view.rootIndex()
+            rectangles = [
+                view.visualRect(model.index(row, 0, root_index))
+                for row in range(model.rowCount(root_index))
+            ]
+            start = QPoint(4, 240)
+            end = QPoint(rectangles[1].right() + 10, 4)
+
+            QTest.mousePress(view.viewport(), Qt.LeftButton, pos=start)
+            for step in range(1, 6):
+                QTest.mouseMove(
+                    view.viewport(),
+                    start + (end - start) * step / 5,
+                    delay=10,
+                )
+            QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=end)
+
+            self.assertEqual(len(view.selectionModel().selectedRows()), 2)
+            self.assertFalse(dialog._marquee.isVisible())
 
     def test_dropped_media_files_are_added_without_duplicates(self):
         with TemporaryDirectory() as directory:
