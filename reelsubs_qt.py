@@ -304,20 +304,62 @@ class ReelSubsApp(QMainWindow):
             QLabel#hint, QLabel#tagline {{
                 color: {colors["muted"]};
             }}
+            QLabel#settingsGroupTitle {{
+                color: {colors["text"]};
+                font-size: 11pt;
+                font-weight: bold;
+            }}
             QLabel#subtitle {{
                 color: {colors["terracotta"]};
             }}
-            QLineEdit, QComboBox, QTreeWidget, QPlainTextEdit {{
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox,
+            QTreeWidget, QPlainTextEdit {{
                 background: {colors["field"]};
                 border: 1px solid {colors["border"]};
                 border-radius: 2px;
                 color: {colors["text"]};
                 padding: 8px;
                 selection-background-color: {colors["selection"]};
-                selection-color: {colors["text"]};
+                selection-color: {colors["text_on_accent"]};
             }}
             QComboBox::drop-down {{
                 border: 0;
+            }}
+            QComboBox QAbstractItemView {{
+                background: {colors["field"]};
+                color: {colors["text"]};
+                border: 1px solid {colors["border"]};
+                outline: 0;
+                selection-background-color: {colors["selection"]};
+                selection-color: {colors["text_on_accent"]};
+            }}
+            QComboBox QAbstractItemView::item {{
+                background: {colors["field"]};
+                color: {colors["text"]};
+                padding: 6px 8px;
+            }}
+            QComboBox QAbstractItemView::item:selected {{
+                background: {colors["selection"]};
+                color: {colors["text_on_accent"]};
+            }}
+            QFrame#settingsGroup {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["border"]};
+                border-radius: 3px;
+            }}
+            QFrame#settingsGroup QLineEdit,
+            QFrame#settingsGroup QComboBox,
+            QFrame#settingsGroup QSpinBox,
+            QFrame#settingsGroup QDoubleSpinBox {{
+                padding: 3px 8px;
+            }}
+            QFrame#settingsGroup QPushButton {{
+                padding: 5px 10px;
+            }}
+            QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
+            QLineEdit:disabled {{
+                background: {colors["panel"]};
+                color: {colors["disabled"]};
             }}
             QCheckBox {{
                 color: {colors["text"]};
@@ -365,7 +407,7 @@ class ReelSubsApp(QMainWindow):
             }}
             QTreeWidget::item:selected {{
                 background: {colors["selection"]};
-                color: {colors["text"]};
+                color: {colors["text_on_accent"]};
             }}
             QPlainTextEdit {{
                 font-family: "Liberation Mono";
@@ -428,6 +470,18 @@ class ReelSubsApp(QMainWindow):
         frame.setObjectName("card")
         frame.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         return frame
+
+    @staticmethod
+    def _settings_group(title: str) -> tuple[QFrame, QVBoxLayout]:
+        group = QFrame()
+        group.setObjectName("settingsGroup")
+        group_layout = QVBoxLayout(group)
+        group_layout.setContentsMargins(8, 6, 8, 6)
+        group_layout.setSpacing(4)
+        title_label = QLabel(title)
+        title_label.setObjectName("settingsGroupTitle")
+        group_layout.addWidget(title_label)
+        return group, group_layout
 
     def _build_ui(self) -> None:
         shell = QWidget()
@@ -509,35 +563,36 @@ class ReelSubsApp(QMainWindow):
         layout.addWidget(self.queue_content, 1)
 
         settings = self._card()
-        settings_layout = QGridLayout(settings)
-        settings_layout.setContentsMargins(12, 12, 12, 12)
+        settings.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        settings_layout = QVBoxLayout(settings)
+        settings_layout.setContentsMargins(8, 8, 8, 8)
+        settings_layout.setSpacing(6)
         settings_layout.addWidget(
             self._label("02 / SUBTITLE SETTINGS", object_name="section"),
-            0,
-            0,
-            1,
-            4,
         )
         settings_layout.addWidget(
             self._label(
                 "Approved final SRT files are always saved beside the source media.",
                 object_name="hint",
             ),
-            1,
-            0,
-            1,
-            4,
         )
-        settings_layout.addWidget(QLabel("Processing profile"), 2, 0)
+
+        primary_settings = QHBoxLayout()
+        primary_settings.setSpacing(10)
+        processing_group, processing_layout = self._settings_group("Processing")
+        processing_fields = QGridLayout()
+        processing_fields.setHorizontalSpacing(12)
+        processing_fields.setVerticalSpacing(5)
+        processing_fields.addWidget(QLabel("Processing profile"), 0, 0)
         self.profile_combo = QComboBox()
         self.profile_combo.addItems(("quality", "balanced", "fast"))
         self.profile_combo.setCurrentText("balanced")
-        settings_layout.addWidget(self.profile_combo, 2, 1)
-        settings_layout.addWidget(
+        processing_fields.addWidget(self.profile_combo, 0, 1)
+        processing_fields.addWidget(
             self._label(
                 "Quality = slower; Fast = skips polish stage.", object_name="hint"
             ),
-            3,
+            1,
             0,
             1,
             2,
@@ -545,36 +600,80 @@ class ReelSubsApp(QMainWindow):
         self.parallel_queue_mode = QCheckBox(
             "Enable 2-worker parallel queue mode (experimental)"
         )
-        settings_layout.addWidget(self.parallel_queue_mode, 4, 0, 1, 2)
-        settings_layout.addWidget(QLabel("Output mode"), 5, 0)
+        processing_fields.addWidget(self.parallel_queue_mode, 2, 0, 1, 2)
+        processing_fields.addWidget(QLabel("Output mode"), 3, 0)
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(("full", "english", "source"))
         self.mode_combo.setCurrentText("full")
         self.mode_combo.currentTextChanged.connect(self._refresh_mode_requirements)
-        settings_layout.addWidget(self.mode_combo, 5, 1)
-        settings_layout.addWidget(
+        processing_fields.addWidget(self.mode_combo, 3, 1)
+        processing_fields.addWidget(
             self._label(
                 "Full: speaker-labeled English. English: no speakers. "
                 "Source: detected language, no speakers or Qwen.",
                 object_name="hint",
+                word_wrap=True,
             ),
-            6,
+            4,
             0,
             1,
             2,
         )
+        processing_fields.setColumnStretch(1, 1)
+        processing_layout.addLayout(processing_fields)
+        processing_layout.addStretch()
+        primary_settings.addWidget(processing_group, 3)
 
-        settings_layout.addWidget(
-            QLabel("Exact speakers (0 = automatic)"), 7, 0
+        access_group, access_layout = self._settings_group("Model access")
+        access_fields = QGridLayout()
+        access_fields.setHorizontalSpacing(12)
+        access_fields.setVerticalSpacing(5)
+        access_fields.addWidget(QLabel("Hugging Face token"), 0, 0)
+        self.token = QLineEdit(self.token_value)
+        self.token.setEchoMode(QLineEdit.Password)
+        access_fields.addWidget(self.token, 0, 1)
+        self.model_access_accepted = QCheckBox(
+            "I have accepted the pyannote model conditions on Hugging Face"
         )
+        self.model_access_accepted.setChecked(self.model_access_value)
+        self.model_access_accepted.toggled.connect(self._save_model_access_acceptance)
+        access_fields.addWidget(self.model_access_accepted, 1, 0, 1, 2)
+        reference_heading = self._label(
+            "Human-verified reference SRT library", object_name="settingsGroupTitle"
+        )
+        access_layout.addLayout(access_fields)
+        access_layout.addSpacing(2)
+        access_layout.addWidget(reference_heading)
+        self.reference_library_count = QLabel()
+        self.reference_library_count.setObjectName("hint")
+        access_layout.addWidget(self.reference_library_count)
+        reference_actions = QHBoxLayout()
+        import_reference = QPushButton("Import source + English SRT…")
+        import_reference.clicked.connect(self._import_reference_entry)
+        open_library = QPushButton("Open library folder…")
+        open_library.clicked.connect(self._open_reference_library)
+        reference_actions.addWidget(import_reference)
+        reference_actions.addWidget(open_library)
+        reference_actions.addStretch()
+        access_layout.addLayout(reference_actions)
+        access_layout.addStretch()
+        access_fields.setColumnStretch(1, 1)
+        primary_settings.addWidget(access_group, 4)
+        settings_layout.addLayout(primary_settings)
+
+        speakers_group, speakers_layout = self._settings_group("Speaker identification")
+        speakers_fields = QGridLayout()
+        speakers_fields.setHorizontalSpacing(14)
+        speakers_fields.setVerticalSpacing(5)
+        speakers_fields.addWidget(QLabel("Exact speakers (0 = automatic)"), 0, 0)
         self.exact_speakers = QSpinBox()
         self.exact_speakers.setRange(0, 100)
         self.exact_speakers.setSpecialValueText("automatic")
         self.exact_speakers.valueChanged.connect(
             self._refresh_speaker_constraints
         )
-        settings_layout.addWidget(self.exact_speakers, 7, 1)
-        settings_layout.addWidget(QLabel("Speaker range (min / max)"), 7, 2)
+        speakers_fields.addWidget(self.exact_speakers, 0, 1)
+        speakers_fields.addWidget(QLabel("Speaker range (min / max)"), 0, 2)
         speaker_range = QHBoxLayout()
         self.min_speakers = QSpinBox()
         self.min_speakers.setRange(0, 100)
@@ -584,81 +683,45 @@ class ReelSubsApp(QMainWindow):
         self.max_speakers.setSpecialValueText("auto")
         speaker_range.addWidget(self.min_speakers)
         speaker_range.addWidget(self.max_speakers)
-        settings_layout.addLayout(speaker_range, 7, 3)
+        speakers_fields.addLayout(speaker_range, 0, 3)
 
-        settings_layout.addWidget(QLabel("Clustering threshold"), 8, 0)
+        speakers_fields.addWidget(QLabel("Clustering threshold"), 1, 0)
         self.diarization_threshold = QDoubleSpinBox()
         self.diarization_threshold.setRange(0.0, 2.0)
         self.diarization_threshold.setDecimals(6)
         self.diarization_threshold.setSingleStep(0.001)
         self.diarization_threshold.setValue(0.704565)
-        settings_layout.addWidget(self.diarization_threshold, 8, 1)
-        settings_layout.addWidget(QLabel("Minimum cluster size"), 8, 2)
+        speakers_fields.addWidget(self.diarization_threshold, 1, 1)
+        speakers_fields.addWidget(QLabel("Minimum cluster size"), 1, 2)
         self.diarization_cluster_size = QSpinBox()
         self.diarization_cluster_size.setRange(1, 20)
         self.diarization_cluster_size.setValue(12)
-        settings_layout.addWidget(self.diarization_cluster_size, 8, 3)
+        speakers_fields.addWidget(self.diarization_cluster_size, 1, 3)
 
-        settings_layout.addWidget(QLabel("Fill short speaker gaps (seconds)"), 9, 0)
+        speakers_fields.addWidget(QLabel("Fill short speaker gaps (seconds)"), 2, 0)
         self.diarization_min_duration_off = QDoubleSpinBox()
         self.diarization_min_duration_off.setRange(0.0, 5.0)
         self.diarization_min_duration_off.setDecimals(2)
         self.diarization_min_duration_off.setSingleStep(0.05)
-        settings_layout.addWidget(self.diarization_min_duration_off, 9, 1)
-        settings_layout.addWidget(QLabel("Clustering method"), 9, 2)
+        speakers_fields.addWidget(self.diarization_min_duration_off, 2, 1)
+        speakers_fields.addWidget(QLabel("Clustering method"), 2, 2)
         self.diarization_method = QComboBox()
         self.diarization_method.addItems(
             ("average", "centroid", "complete", "median", "single", "ward", "weighted")
         )
         self.diarization_method.setCurrentText("centroid")
-        settings_layout.addWidget(self.diarization_method, 9, 3)
-
-        settings_layout.addWidget(QLabel("Hugging Face token"), 2, 2)
-        self.token = QLineEdit(self.token_value)
-        self.token.setEchoMode(QLineEdit.Password)
-        settings_layout.addWidget(self.token, 2, 3)
-        settings_layout.addWidget(
-            self._label("Human-verified reference SRT library", object_name="section"),
-            3,
-            2,
-            1,
-            2,
-        )
-        self.reference_library_count = QLabel()
-        self.reference_library_count.setObjectName("hint")
-        settings_layout.addWidget(self.reference_library_count, 4, 2, 1, 2)
-        reference_actions = QHBoxLayout()
-        import_reference = QPushButton("Import source + English SRT…")
-        import_reference.clicked.connect(self._import_reference_entry)
-        open_library = QPushButton("Open library folder…")
-        open_library.clicked.connect(self._open_reference_library)
-        reference_actions.addWidget(import_reference)
-        reference_actions.addWidget(open_library)
-        reference_actions.addStretch()
-        settings_layout.addLayout(reference_actions, 5, 2, 1, 2)
-
-        self.model_access_accepted = QCheckBox(
-            "I have accepted the pyannote model conditions on Hugging Face"
-        )
-        self.model_access_accepted.setChecked(self.model_access_value)
-        self.model_access_accepted.toggled.connect(self._save_model_access_acceptance)
-        self.model_access_accepted_label_row = 10
-        settings_layout.addWidget(
-            self.model_access_accepted, self.model_access_accepted_label_row, 0, 1, 2
-        )
-        settings_layout.addWidget(
+        speakers_fields.addWidget(self.diarization_method, 2, 3)
+        speakers_fields.setColumnStretch(1, 1)
+        speakers_fields.setColumnStretch(3, 1)
+        speakers_layout.addLayout(speakers_fields)
+        speakers_layout.addWidget(
             self._label(
                 "WhisperX large-v3 transcription; output mode controls translation "
                 "and speaker labels.",
                 object_name="hint",
-            ),
-            11,
-            0,
-            1,
-            4,
+            )
         )
-        settings_layout.setColumnStretch(1, 1)
-        settings_layout.setColumnStretch(3, 1)
+        settings_layout.addWidget(speakers_group)
         layout.addWidget(settings)
         self._refresh_mode_requirements()
 

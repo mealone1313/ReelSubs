@@ -1291,6 +1291,33 @@ class InterfaceTests(unittest.TestCase):
             ("full", "english", "source"),
         )
 
+    def test_subtitle_settings_are_grouped_and_combo_options_are_themed(self):
+        group_titles = [
+            label.text()
+            for label in self.app.findChildren(QLabel)
+            if label.objectName() == "settingsGroupTitle"
+        ]
+        self.assertEqual(
+            group_titles,
+            [
+                "Processing",
+                "Model access",
+                "Human-verified reference SRT library",
+                "Speaker identification",
+            ],
+        )
+        light_stylesheet = self.app.styleSheet()
+        self.assertIn("QComboBox QAbstractItemView {", light_stylesheet)
+        self.assertIn(f"background: {LIGHT_COLORS['field']};", light_stylesheet)
+        self.assertIn(f"selection-color: {LIGHT_COLORS['text_on_accent']};",
+                      light_stylesheet)
+
+        self.app.dark_mode_toggle.click()
+        dark_stylesheet = self.app.styleSheet()
+        self.assertIn(f"background: {DARK_COLORS['field']};", dark_stylesheet)
+        self.assertIn(f"selection-color: {DARK_COLORS['text_on_accent']};",
+                      dark_stylesheet)
+
     def test_diarization_controls_default_to_published_configuration(self):
         settings = self.app._selected_diarization_settings()
         self.assertIsNone(settings["num_speakers"])
