@@ -27,12 +27,14 @@ from PySide6.QtCore import (  # pyright: ignore[reportMissingImports]
 )
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QCloseEvent,
+    QColor,
     QDesktopServices,
     QDragEnterEvent,
     QDragMoveEvent,
     QDropEvent,
     QIcon,
     QMouseEvent,
+    QPalette,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -98,6 +100,8 @@ class MediaFileDialog(QFileDialog):
         self.setFileMode(QFileDialog.ExistingFiles)
         self.setOption(QFileDialog.DontUseNativeDialog, True)
         self.setOption(QFileDialog.ReadOnly, True)
+        colors = getattr(parent, "colors", reelsubs_core.LIGHT_COLORS)
+        self._apply_theme(colors)
 
         self.file_view = next(
             (
@@ -169,6 +173,168 @@ class MediaFileDialog(QFileDialog):
             max(0, min(initial_index, len(self.THUMBNAIL_SIZES) - 1))
         )
         self._set_thumbnail_size(self.thumbnail_size.value())
+
+    def _apply_theme(self, colors: dict[str, str]) -> None:
+        text = QColor(colors["text"])
+        background = QColor(colors["background"])
+        field = QColor(colors["field"])
+        panel = QColor(colors["panel"])
+        sidebar = QColor(colors["sidebar"])
+        selection = QColor(colors["selection"])
+        selected_text = QColor(colors["text_on_accent"])
+        muted = QColor(colors["muted"])
+        accent = QColor(colors["accent"])
+        border = QColor(colors["border"])
+
+        palette = self.palette()
+        palette.setColor(QPalette.Window, background)
+        palette.setColor(QPalette.Base, field)
+        palette.setColor(QPalette.AlternateBase, panel)
+        palette.setColor(QPalette.Text, text)
+        palette.setColor(QPalette.WindowText, text)
+        palette.setColor(QPalette.Button, sidebar)
+        palette.setColor(QPalette.ButtonText, text)
+        palette.setColor(QPalette.Highlight, selection)
+        palette.setColor(QPalette.HighlightedText, selected_text)
+        palette.setColor(QPalette.Link, accent)
+        palette.setColor(QPalette.PlaceholderText, muted)
+        palette.setColor(QPalette.Mid, border)
+        palette.setColor(QPalette.Disabled, QPalette.Text, muted)
+        palette.setColor(QPalette.Disabled, QPalette.ButtonText, muted)
+        self.setPalette(palette)
+
+        self.setStyleSheet(
+            f"""
+            QFileDialog {{
+                background: {colors["background"]};
+                color: {colors["text"]};
+            }}
+            QFileDialog QWidget {{
+                color: {colors["text"]};
+                font-family: "Liberation Sans";
+            }}
+            QFileDialog QLabel {{
+                background: transparent;
+                color: {colors["text"]};
+            }}
+            QFileDialog QFrame,
+            QFileDialog QStackedWidget,
+            QFileDialog QSplitter,
+            QFileDialog QSplitter::handle {{
+                background: {colors["background"]};
+                border-color: {colors["border"]};
+            }}
+            QFileDialog QLineEdit,
+            QFileDialog QComboBox {{
+                background: {colors["field"]};
+                border: 1px solid {colors["border"]};
+                border-radius: 2px;
+                color: {colors["text"]};
+                padding: 6px;
+                selection-background-color: {colors["selection"]};
+                selection-color: {colors["text_on_accent"]};
+            }}
+            QFileDialog QAbstractItemView,
+            QFileDialog QTableView,
+            QFileDialog QTreeView,
+            QFileDialog QListView {{
+                background: {colors["field"]};
+                alternate-background-color: {colors["panel"]};
+                color: {colors["text"]};
+                border: 1px solid {colors["border"]};
+                outline: 0;
+                selection-background-color: {colors["selection"]};
+                selection-color: {colors["text_on_accent"]};
+            }}
+            QFileDialog QAbstractItemView::item,
+            QFileDialog QListView::item,
+            QFileDialog QTreeView::item {{
+                color: {colors["text"]};
+            }}
+            QFileDialog QAbstractItemView::item:selected,
+            QFileDialog QListView::item:selected,
+            QFileDialog QTreeView::item:selected {{
+                background: {colors["selection"]};
+                color: {colors["text_on_accent"]};
+            }}
+            QFileDialog QComboBox QAbstractItemView,
+            QFileDialog QComboBox QAbstractItemView::item {{
+                background: {colors["field"]};
+                color: {colors["text"]};
+                selection-background-color: {colors["selection"]};
+                selection-color: {colors["text_on_accent"]};
+            }}
+            QFileDialog QHeaderView,
+            QFileDialog QHeaderView::section {{
+                background: {colors["sidebar"]};
+                color: {colors["text"]};
+                border: 1px solid {colors["border"]};
+                padding: 5px;
+            }}
+            QFileDialog QToolButton,
+            QFileDialog QPushButton {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["border"]};
+                border-radius: 2px;
+                color: {colors["text"]};
+                padding: 5px 8px;
+            }}
+            QFileDialog QToolButton:hover,
+            QFileDialog QPushButton:hover {{
+                background: {colors["panel_accent"]};
+            }}
+            QFileDialog QToolButton:pressed,
+            QFileDialog QPushButton:pressed {{
+                background: {colors["selection"]};
+                color: {colors["text_on_accent"]};
+            }}
+            QFileDialog QToolButton:disabled,
+            QFileDialog QPushButton:disabled {{
+                background: {colors["panel_accent"]};
+                color: {colors["muted"]};
+            }}
+            QFileDialog QScrollBar {{
+                background: {colors["field"]};
+                border: 0;
+            }}
+            QFileDialog QScrollBar::handle {{
+                background: {colors["border"]};
+                min-width: 18px;
+                min-height: 18px;
+            }}
+            QFileDialog QMenu {{
+                background: {colors["panel"]};
+                color: {colors["text"]};
+                border: 1px solid {colors["border"]};
+            }}
+            QFileDialog QMenu::item:selected {{
+                background: {colors["selection"]};
+                color: {colors["text_on_accent"]};
+            }}
+            QFileDialog QWidget#thumbnailToolbar {{
+                background: {colors["sidebar"]};
+                border: 1px solid {colors["border"]};
+            }}
+            QFileDialog QPushButton#thumbnailDecrease,
+            QFileDialog QPushButton#thumbnailIncrease {{
+                min-width: 28px;
+                max-width: 28px;
+                padding: 4px;
+            }}
+            QFileDialog QSlider::groove:horizontal {{
+                background: {colors["field"]};
+                border: 1px solid {colors["border"]};
+                height: 4px;
+            }}
+            QFileDialog QSlider::handle:horizontal {{
+                background: {colors["accent"]};
+                border: 1px solid {colors["accent"]};
+                border-radius: 7px;
+                margin: -6px 0;
+                width: 14px;
+            }}
+            """
+        )
 
     def _configure_file_view(self) -> None:
         assert self.file_view is not None

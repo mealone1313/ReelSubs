@@ -24,10 +24,13 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QFileDialog,
     QLabel,
     QListView,
     QMessageBox,
+    QToolButton,
+    QTreeView,
 )
 
 from reelsubs_core import (
@@ -1407,8 +1410,11 @@ class InterfaceTests(unittest.TestCase):
             "Add media files",
             str(Path.home()),
             "Media files (*.mp4 *.wav);;All files (*)",
+            self.app,
         )
         self.addCleanup(dialog.close)
+        dialog.show()
+        self.qt_app.processEvents()
 
         self.assertTrue(dialog.testOption(QFileDialog.DontUseNativeDialog))
         self.assertEqual(dialog.fileMode(), QFileDialog.ExistingFiles)
@@ -1429,11 +1435,75 @@ class InterfaceTests(unittest.TestCase):
             settings.value(MediaFileDialog.THUMBNAIL_SETTING, type=int), 3
         )
 
+        expected_text = self.app.colors["text"].lower()
+        expected_field = self.app.colors["field"].lower()
+        item_views = dialog.findChildren(QAbstractItemView)
+        self.assertGreaterEqual(len(item_views), 4)
+        for view in item_views:
+            self.assertEqual(view.palette().text().color().name(), expected_text)
+            self.assertIn(
+                view.palette().base().color().name(),
+                (expected_field, self.app.colors["sidebar"].lower()),
+            )
+
+        file_type_combo = dialog.findChild(QComboBox, "fileTypeCombo")
+        self.assertIsNotNone(file_type_combo)
+        file_type_combo.showPopup()
+        self.qt_app.processEvents()
+        self.assertEqual(
+            file_type_combo.view().palette().text().color().name(), expected_text
+        )
+        self.assertEqual(
+            file_type_combo.view().palette().base().color().name(), expected_field
+        )
+        file_type_combo.hidePopup()
+
+        detail_button = dialog.findChild(QToolButton, "detailModeButton")
+        self.assertIsNotNone(detail_button)
+        detail_button.click()
+        self.qt_app.processEvents()
+        tree_view = dialog.findChild(QTreeView, "treeView")
+        self.assertIsNotNone(tree_view)
+        self.assertEqual(tree_view.palette().text().color().name(), expected_text)
+        self.assertEqual(tree_view.palette().base().color().name(), expected_field)
+
+    def test_media_file_dialog_uses_selected_theme_for_every_view(self):
+        self.app.dark_mode_toggle.click()
+        dialog = MediaFileDialog(
+            "Add media files",
+            str(Path.home()),
+            "Media files (*.mp4 *.wav);;All files (*)",
+            self.app,
+        )
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.qt_app.processEvents()
+
+        for view in dialog.findChildren(QAbstractItemView):
+            self.assertEqual(
+                view.palette().text().color().name(),
+                DARK_COLORS["text"].lower(),
+            )
+            self.assertIn(
+                view.palette().base().color().name(),
+                (
+                    DARK_COLORS["field"].lower(),
+                    DARK_COLORS["sidebar"].lower(),
+                ),
+            )
+        self.assertIn(
+            f"selection-color: {DARK_COLORS['text_on_accent']};",
+            dialog.styleSheet(),
+        )
+
     def test_media_file_dialog_selects_files_by_dragging_a_rectangle(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for name in ("one.mp4", "two.wav", "three.mp3", "four.mov"):
                 (root / name).touch()
+            QSettings("ReelSubs", "ReelSubs").setValue(
+                MediaFileDialog.THUMBNAIL_SETTING, 2
+            )
             dialog = MediaFileDialog(
                 "Add files", directory, "Media files (*.mp4 *.wav *.mp3 *.mov)"
             )
