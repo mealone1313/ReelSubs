@@ -1257,6 +1257,8 @@ class InterfaceTests(unittest.TestCase):
 
     def test_theme_icon_and_controls_fit_minimum_window(self):
         self.assertFalse(self.app.icon.isNull())
+        self.assertFalse(self.app.brand_icon.pixmap().isNull())
+        self.assertEqual(self.app.brand_icon.text(), "")
         for widget in (
             self.app.media_list, self.app.log, self.app.progress,
             self.app.start_button, self.app.folder_button,
@@ -1410,7 +1412,6 @@ class InterfaceTests(unittest.TestCase):
         self.assertIn("color: #4FC3F7;", stylesheet)
         self.assertIn("background: #253648;", stylesheet)
         self.assertIn("font-size: 12pt;", stylesheet)
-        self.assertIn("font-size: 19pt;", stylesheet)
         self.assertIn("font-size: 22pt;", stylesheet)
         self.assertIn("font-size: 11pt;", stylesheet)
         content = self.app.content_scroll.widget()

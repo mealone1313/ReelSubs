@@ -287,9 +287,7 @@ class ReelSubsApp(QMainWindow):
             }}
             QLabel#brandMark {{
                 color: {colors["terracotta"]};
-                font-size: 19pt;
-                font-weight: bold;
-                padding: 14px 18px;
+                padding: 8px 10px;
             }}
             QLabel#title {{
                 color: {colors["text"]};
@@ -508,7 +506,14 @@ class ReelSubsApp(QMainWindow):
         brand = QFrame()
         brand.setObjectName("brand")
         brand_layout = QVBoxLayout(brand)
-        brand_layout.addWidget(self._label("R•", object_name="brandMark"))
+        brand_layout.setContentsMargins(0, 0, 0, 0)
+        self.brand_icon = QLabel()
+        self.brand_icon.setObjectName("brandMark")
+        self.brand_icon.setAlignment(Qt.AlignCenter)
+        self.brand_icon.setPixmap(
+            QIcon(str(application_icon_path())).pixmap(64, 64)
+        )
+        brand_layout.addWidget(self.brand_icon)
         header.addWidget(brand, 0, Qt.AlignVCenter)
 
         heading = QVBoxLayout()
