@@ -20,11 +20,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import reelsubs_core
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
-    QFileDialog,
+    QInputDialog,
     QLabel,
     QMessageBox,
 )
@@ -63,6 +64,7 @@ from reelsubs_qt import (
     DropQueue,
     MediaQueue,
     ReelSubsApp,
+    ReelSubsFileChooserDialog,
     application_icon_path,
     main,
 )
@@ -1301,33 +1303,146 @@ class InterfaceTests(unittest.TestCase):
         )
 
     def test_media_chooser_accepts_multiple_ctrl_click_selections(self):
-        shown_dialogs = []
-
-        def accept_dialog(dialog):
-            shown_dialogs.append(dialog)
-            return QDialog.Accepted
-
-        with (
-            patch.object(QFileDialog, "exec", accept_dialog),
-            patch.object(
-                QFileDialog,
-                "selectedFiles",
-                return_value=("/media/one.mp4", "/media/two.mp4"),
-            ),
-        ):
-            selected = self.app._choose_media_files()
-
-        self.assertEqual(selected, ("/media/one.mp4", "/media/two.mp4"))
-        self.assertEqual(len(shown_dialogs), 1)
-        dialog = shown_dialogs[0]
-        self.assertEqual(dialog.fileMode(), QFileDialog.ExistingFiles)
-        self.assertTrue(dialog.findChildren(QAbstractItemView))
-        self.assertTrue(
-            all(
-                view.selectionMode() == QAbstractItemView.ExtendedSelection
-                for view in dialog.findChildren(QAbstractItemView)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("b.mp4", "a.mp4", "c.wav", "ignore.txt"):
+                (root / name).touch()
+            with patch("reelsubs_qt.shutil.which", return_value=None):
+                dialog = ReelSubsFileChooserDialog(
+                    self.app,
+                    self.app.colors,
+                    root,
+                    title="Add media files",
+                    allowed_suffixes=frozenset(reelsubs_core.MEDIA_EXTENSIONS),
+                    multiple=True,
+                )
+            dialog.show()
+            self.qt_app.processEvents()
+            view = dialog.file_view
+            self.assertEqual(
+                view.selectionMode(), QAbstractItemView.ExtendedSelection
             )
+            self.assertTrue(view.isSelectionRectVisible())
+            self.assertEqual(
+                [dialog.file_model.item(row).text()
+                 for row in range(dialog.file_model.rowCount())],
+                ["a.mp4", "b.mp4", "c.wav"],
+            )
+
+            last = view.visualRect(dialog.file_model.index(2, 0)).center()
+            first = view.visualRect(dialog.file_model.index(0, 0)).center()
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, last)
+            QTest.mouseClick(
+                view.viewport(), Qt.LeftButton, Qt.ControlModifier, first
+            )
+            self.qt_app.processEvents()
+
+            self.assertEqual(
+                dialog.selected_paths(), (root / "a.mp4", root / "c.wav")
+            )
+            dialog.accept()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            self.assertEqual(
+                dialog.accepted_paths(), (root / "a.mp4", root / "c.wav")
+            )
+
+    def test_all_file_chooser_entry_points_use_shared_dialog(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source.srt"
+            english = root / "english.srt"
+            audio = root / "audio.wav"
+            choices = (
+                (source,),
+                (english,),
+                (audio,),
+                (root / "output",),
+                (root / "batch",),
+            )
+            with (
+                patch.object(
+                    self.app, "_choose_paths", side_effect=choices
+                ) as choose_paths,
+                patch(
+                    "reelsubs_core.import_reference_entry",
+                    return_value=root / "entry",
+                ),
+                patch.object(QInputDialog, "getText", return_value=("Sample", True)),
+                patch.object(QMessageBox, "information"),
+                patch.object(self.app, "process_folder") as process_folder,
+            ):
+                self.app._import_reference_entry()
+                self.app._choose_output()
+                self.app._choose_folder()
+
+            self.assertEqual(choose_paths.call_count, 5)
+            calls = choose_paths.call_args_list
+            self.assertEqual(calls[0].args[0], "Choose the verified source-language SRT")
+            self.assertEqual(calls[0].kwargs["allowed_suffixes"], frozenset({".srt"}))
+            self.assertFalse(calls[0].kwargs.get("multiple", False))
+            self.assertEqual(calls[1].kwargs["allowed_suffixes"], frozenset({".srt"}))
+            self.assertEqual(calls[2].kwargs["allowed_suffixes"], frozenset({".wav"}))
+            self.assertTrue(calls[3].kwargs["directory_only"])
+            self.assertTrue(calls[4].kwargs["directory_only"])
+            self.assertEqual(self.app.output_directory, str(root / "output"))
+            process_folder.assert_called_once_with(root / "batch")
+
+    def test_media_entry_point_requests_shared_multi_file_chooser(self):
+        with patch.object(
+            self.app,
+            "_choose_paths",
+            return_value=(Path("/one.mp4"), Path("/two.mp4")),
+        ) as choose_paths:
+            self.assertEqual(
+                self.app._choose_media_files(), ("/one.mp4", "/two.mp4")
+            )
+        self.assertTrue(choose_paths.call_args.kwargs["multiple"])
+        self.assertEqual(
+            choose_paths.call_args.kwargs["allowed_suffixes"],
+            frozenset(reelsubs_core.MEDIA_EXTENSIONS),
         )
+
+    def test_shared_chooser_handles_single_files_directories_and_navigation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            child = root / "child"
+            child.mkdir()
+            source = child / "source.srt"
+            source.touch()
+            (child / "other.txt").touch()
+            with patch("reelsubs_qt.shutil.which", return_value=None):
+                file_dialog = ReelSubsFileChooserDialog(
+                    self.app,
+                    self.app.colors,
+                    child,
+                    title="Choose source-language SRT",
+                    allowed_suffixes=frozenset({".srt"}),
+                )
+                directory_dialog = ReelSubsFileChooserDialog(
+                    self.app,
+                    self.app.colors,
+                    root,
+                    title="Choose a destination folder",
+                    directory_only=True,
+                )
+
+            self.assertEqual(
+                file_dialog.file_view.selectionMode(),
+                QAbstractItemView.SingleSelection,
+            )
+            self.assertEqual(file_dialog.file_model.rowCount(), 1)
+            self.assertEqual(
+                file_dialog.file_model.item(0).text(), source.name
+            )
+            file_dialog._navigate(root)
+            self.assertTrue(file_dialog.back_button.isEnabled())
+            file_dialog._go_back()
+            self.assertEqual(file_dialog.current_directory, child)
+            self.assertTrue(directory_dialog.open_button.isEnabled())
+            self.assertEqual(directory_dialog.selected_paths(), (root,))
+
+            file_dialog.close()
+            directory_dialog.close()
 
     def test_subtitle_settings_are_grouped_and_combo_options_are_themed(self):
         group_titles = [
@@ -1538,8 +1653,9 @@ class InterfaceTests(unittest.TestCase):
 
     def test_folder_button_selects_folder(self):
         with (
-            patch("reelsubs_qt.QFileDialog.getExistingDirectory",
-                  return_value="/media/films"),
+            patch.object(
+                self.app, "_choose_paths", return_value=(Path("/media/films"),)
+            ),
             patch.object(self.app, "process_folder") as process_folder,
         ):
             self.app.folder_button.click()

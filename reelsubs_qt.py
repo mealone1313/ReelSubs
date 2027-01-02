@@ -14,7 +14,18 @@ from typing import Any, Callable
 
 import reelsubs_core
 from setup_wizard import SetupWizardDialog
-from PySide6.QtCore import QEvent, QMimeData, Qt, QTimer, QUrl  # pyright: ignore[reportMissingImports]
+from PySide6.QtCore import (  # pyright: ignore[reportMissingImports]
+    QEvent,
+    QMimeData,
+    QModelIndex,
+    QProcess,
+    QSize,
+    QStandardPaths,
+    QStorageInfo,
+    Qt,
+    QTimer,
+    QUrl,
+)
 from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QCloseEvent,
     QDesktopServices,
@@ -22,6 +33,9 @@ from PySide6.QtGui import (  # pyright: ignore[reportMissingImports]
     QDragMoveEvent,
     QDropEvent,
     QIcon,
+    QPixmap,
+    QStandardItem,
+    QStandardItemModel,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -30,7 +44,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHeaderView,
@@ -38,6 +51,9 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListView,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -46,6 +62,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStyle,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -167,6 +184,485 @@ class MediaQueue(QTreeWidget):
             event.acceptProposedAction()
             return
         super().dropEvent(event)
+
+
+class ReelSubsFileChooserDialog(QDialog):
+    PATH_ROLE = Qt.UserRole + 1
+    DIRECTORY_ROLE = Qt.UserRole + 2
+
+    def __init__(
+        self,
+        parent: QWidget,
+        colors: dict[str, str],
+        initial_directory: Path,
+        *,
+        title: str,
+        allowed_suffixes: frozenset[str] | None = None,
+        multiple: bool = False,
+        directory_only: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.colors = colors
+        self.current_directory = initial_directory
+        self.allowed_suffixes = allowed_suffixes
+        self.multiple = multiple
+        self.directory_only = directory_only
+        self.history: list[Path] = []
+        self.history_index = -1
+        self.thumbnail_generation = 0
+        self.items_by_path: dict[Path, QStandardItem] = {}
+        self.thumbnail_processes: list[QProcess] = []
+        self.thumbnail_queue: list[tuple[Path, int]] = []
+
+        self.setWindowTitle(title)
+        self.resize(1060, 720)
+        self.setMinimumSize(820, 560)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        navigation = QHBoxLayout()
+        navigation.setContentsMargins(12, 10, 12, 10)
+        navigation.setSpacing(6)
+        self.back_button = QPushButton("←")
+        self.forward_button = QPushButton("→")
+        self.up_button = QPushButton("↑")
+        for button in (self.back_button, self.forward_button, self.up_button):
+            button.setObjectName("chooserNav")
+            button.setFixedSize(34, 30)
+        self.back_button.clicked.connect(self._go_back)
+        self.forward_button.clicked.connect(self._go_forward)
+        self.up_button.clicked.connect(self._go_up)
+        navigation.addWidget(self.back_button)
+        navigation.addWidget(self.forward_button)
+        navigation.addWidget(self.up_button)
+        navigation.addSpacing(6)
+        self.breadcrumbs = QHBoxLayout()
+        self.breadcrumbs.setSpacing(2)
+        navigation.addLayout(self.breadcrumbs, 1)
+        navigation.addSpacing(8)
+        self.selection_count = QLabel()
+        navigation.addWidget(self.selection_count)
+        layout.addLayout(navigation)
+
+        browser = QHBoxLayout()
+        browser.setContentsMargins(0, 0, 0, 0)
+        browser.setSpacing(0)
+        self.sidebar = QListWidget()
+        self.sidebar.setObjectName("chooserSidebar")
+        self.sidebar.setFixedWidth(220)
+        self.sidebar.itemClicked.connect(self._sidebar_item_clicked)
+        browser.addWidget(self.sidebar)
+
+        self.file_model = QStandardItemModel(self)
+        self.file_view = QListView()
+        self.file_view.setObjectName("chooserFiles")
+        self.file_view.setModel(self.file_model)
+        self.file_view.setViewMode(QListView.IconMode)
+        self.file_view.setMovement(QListView.Static)
+        self.file_view.setResizeMode(QListView.Adjust)
+        self.file_view.setGridSize(QSize(190, 160))
+        self.file_view.setIconSize(QSize(140, 96))
+        self.file_view.setSpacing(8)
+        self.file_view.setWordWrap(True)
+        self.file_view.setUniformItemSizes(True)
+        self.file_view.setSelectionMode(
+            QAbstractItemView.ExtendedSelection
+            if multiple
+            else QAbstractItemView.SingleSelection
+        )
+        self.file_view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.file_view.setSelectionRectVisible(True)
+        self.file_view.selectionModel().selectionChanged.connect(
+            self._selection_changed
+        )
+        self.file_view.doubleClicked.connect(self._activate_item)
+        browser.addWidget(self.file_view, 1)
+        layout.addLayout(browser, 1)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(12, 10, 12, 10)
+        multi_modifier = "Cmd-click" if sys.platform == "darwin" else "Ctrl-click"
+        selection_help = (
+            f"{multi_modifier} to add/remove · Shift-click for a range · drag to select"
+            if multiple
+            else (
+                "Choose the current folder with Open"
+                if directory_only
+                else "Choose a file to open"
+            )
+        )
+        actions.addWidget(QLabel(selection_help))
+        actions.addStretch()
+        cancel_button = QPushButton("Cancel")
+        self.open_button = QPushButton("Open")
+        self.open_button.setObjectName("accent")
+        cancel_button.clicked.connect(self.reject)
+        self.open_button.clicked.connect(self.accept)
+        self.open_button.setEnabled(False)
+        actions.addWidget(cancel_button)
+        actions.addWidget(self.open_button)
+        layout.addLayout(actions)
+
+        self._build_sidebar()
+        self._apply_styles()
+        self._navigate(initial_directory, add_history=True)
+
+    def _apply_styles(self) -> None:
+        colors = self.colors
+        self.setStyleSheet(
+            f"""
+        QDialog {{ background: {colors["background"]}; color: {colors["text"]}; }}
+        QLabel {{ color: {colors["muted"]}; }}
+        QPushButton {{
+            background: {colors["sidebar"]};
+            color: {colors["text"]};
+            border: 1px solid {colors["border"]};
+            border-radius: 3px;
+            padding: 7px 14px;
+        }}
+        QPushButton:hover {{ background: {colors["panel_accent"]}; }}
+        QPushButton#accent {{
+            background: {colors["primary"]};
+            border-color: {colors["primary"]};
+            color: {colors["text_on_accent"]};
+            font-weight: bold;
+        }}
+        QPushButton:disabled {{
+            color: {colors["disabled"]};
+            background: {colors["panel"]};
+        }}
+        QPushButton#chooserNav {{ padding: 0; font-size: 15pt; }}
+        QListWidget#chooserSidebar {{
+            background: {colors["sidebar"]};
+            color: {colors["text"]};
+            border: 0;
+            padding: 10px 0;
+            outline: 0;
+        }}
+        QListWidget#chooserSidebar::item {{
+            padding: 10px 14px;
+            min-height: 22px;
+        }}
+        QListWidget#chooserSidebar::item:hover {{
+            background: {colors["panel_accent"]};
+        }}
+        QListWidget#chooserSidebar::item:selected {{
+            background: {colors["selection"]};
+            color: {colors["text_on_accent"]};
+        }}
+        QListWidget#chooserSidebar::item:disabled {{
+            color: {colors["disabled"]};
+        }}
+        QListView#chooserFiles {{
+            background: {colors["background"]};
+            color: {colors["text"]};
+            border: 0;
+            outline: 0;
+            padding: 12px;
+            selection-background-color: {colors["selection"]};
+        }}
+        QListView#chooserFiles::item {{
+            background: transparent;
+            border: 2px solid transparent;
+            border-radius: 5px;
+            padding: 6px;
+        }}
+        QListView#chooserFiles::item:hover {{
+            background: {colors["panel"]};
+            border-color: {colors["border"]};
+        }}
+        QListView#chooserFiles::item:selected {{
+            background: {colors["selection"]};
+            border-color: {colors["accent"]};
+            color: {colors["text_on_accent"]};
+        }}
+        """
+        )
+
+    def _build_sidebar(self) -> None:
+        places: list[tuple[str, Path, bool]] = []
+        home = Path.home()
+        places.append(("Home", home, True))
+        places.append(("Starred", Path(), False))
+        network = Path(
+            os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        ) / "gvfs"
+        places.append(("Network", network, network.exists()))
+        trash = home / ".local" / "share" / "Trash" / "files"
+        places.append(("Trash", trash, trash.exists()))
+
+        location_types = (
+            ("Documents", QStandardPaths.DocumentsLocation),
+            ("Music", QStandardPaths.MusicLocation),
+            ("Pictures", QStandardPaths.PicturesLocation),
+            ("Videos", QStandardPaths.MoviesLocation),
+            ("Downloads", QStandardPaths.DownloadLocation),
+        )
+        for label, location_type in location_types:
+            values = QStandardPaths.standardLocations(location_type)
+            if values:
+                path = Path(values[0])
+                places.append((label, path, path.exists()))
+
+        for label, path, enabled in places:
+            self._add_sidebar_item(label, path, enabled=enabled)
+
+        mounted: set[Path] = set()
+        for volume in QStorageInfo.mountedVolumes():
+            path_text = volume.rootPath()
+            external_path = any(
+                path_text.startswith(prefix)
+                for prefix in ("/media/", "/mnt/", "/run/media/")
+            )
+            if (
+                not path_text
+                or volume.isRoot()
+                or path_text == str(home)
+                or not external_path
+            ):
+                continue
+            path = Path(path_text)
+            if path in mounted:
+                continue
+            mounted.add(path)
+            label = volume.displayName() or volume.name() or path.name
+            self._add_sidebar_item(f"▱ {label}", path, enabled=path.exists())
+
+    def _add_sidebar_item(
+        self, label: str, path: Path, *, enabled: bool = True
+    ) -> None:
+        item = QListWidgetItem(label, self.sidebar)
+        item.setData(Qt.UserRole, str(path))
+        if not enabled:
+            item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+
+    def _sidebar_item_clicked(self, item: QListWidgetItem) -> None:
+        self._navigate(Path(item.data(Qt.UserRole)))
+
+    def _navigate(self, directory: Path, *, add_history: bool = False) -> None:
+        try:
+            directory = directory.expanduser().resolve()
+        except OSError:
+            directory = Path.home()
+        if not directory.is_dir():
+            directory = Path.home()
+        if add_history or not self.history or self.history[self.history_index] != directory:
+            self.history = self.history[: self.history_index + 1]
+            self.history.append(directory)
+            self.history_index = len(self.history) - 1
+        self.current_directory = directory
+        self.thumbnail_generation += 1
+        self._cancel_thumbnails()
+        self._refresh_breadcrumbs()
+        self._populate_files()
+        self.back_button.setEnabled(self.history_index > 0)
+        self.forward_button.setEnabled(self.history_index < len(self.history) - 1)
+        self.up_button.setEnabled(directory.parent != directory)
+
+    def _refresh_breadcrumbs(self) -> None:
+        while self.breadcrumbs.count():
+            item = self.breadcrumbs.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        parts = list(self.current_directory.parents)
+        parts.reverse()
+        parts.append(self.current_directory)
+        for index, path in enumerate(parts):
+            label = path.name or "/"
+            button = QPushButton(label)
+            button.setObjectName("breadcrumb")
+            button.setFlat(True)
+            button.clicked.connect(
+                lambda _checked=False, target=path: self._navigate(target)
+            )
+            self.breadcrumbs.addWidget(button)
+            if index < len(parts) - 1:
+                separator = QLabel("/")
+                self.breadcrumbs.addWidget(separator)
+        self.breadcrumbs.addStretch()
+
+    def _populate_files(self) -> None:
+        self.file_model.clear()
+        self.items_by_path.clear()
+        try:
+            entries = sorted(
+                self.current_directory.iterdir(),
+                key=lambda path: (not path.is_dir(), path.name.casefold()),
+            )
+        except OSError:
+            entries = []
+        for path in entries:
+            is_directory = path.is_dir()
+            if self.directory_only and not is_directory:
+                continue
+            if (
+                not is_directory
+                and self.allowed_suffixes is not None
+                and path.suffix.lower() not in self.allowed_suffixes
+            ):
+                continue
+            item = QStandardItem(path.name)
+            item.setEditable(False)
+            item.setData(str(path), self.PATH_ROLE)
+            item.setData(is_directory, self.DIRECTORY_ROLE)
+            if is_directory:
+                item.setIcon(self.style().standardIcon(QStyle.SP_DirIcon))
+            elif path.suffix.lower() in {
+                ".mp4",
+                ".mkv",
+                ".mov",
+                ".avi",
+                ".webm",
+                ".m4v",
+            }:
+                item.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay))
+                self._load_thumbnail(path)
+            else:
+                item.setIcon(self.style().standardIcon(QStyle.SP_MediaVolume))
+            self.file_model.appendRow(item)
+            self.items_by_path[path] = item
+        self._selection_changed()
+
+    def _load_thumbnail(self, path: Path) -> None:
+        self.thumbnail_queue.append((path, self.thumbnail_generation))
+        self._start_thumbnail_jobs()
+
+    def _start_thumbnail_jobs(self) -> None:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            return
+        while self.thumbnail_queue and len(self.thumbnail_processes) < 4:
+            path, generation = self.thumbnail_queue.pop(0)
+            process = QProcess(self)
+            process.setProgram(ffmpeg)
+            process.setArguments(
+                [
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    "0.1",
+                    "-i",
+                    str(path),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=220:140:force_original_aspect_ratio=decrease,"
+                    "pad=220:140:(ow-iw)/2:(oh-ih)/2:color=black",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "pipe:1",
+                ]
+            )
+            process.finished.connect(
+                lambda _exit_code, _status, p=process, item_path=path, gen=generation:
+                self._thumbnail_finished(p, item_path, gen)
+            )
+            self.thumbnail_processes.append(process)
+            process.start()
+
+    def _thumbnail_finished(
+        self, process: QProcess, path: Path, generation: int
+    ) -> None:
+        if process.exitStatus() == QProcess.NormalExit and process.exitCode() == 0:
+            self._set_thumbnail(
+                path, bytes(process.readAllStandardOutput()), generation
+            )
+        if process in self.thumbnail_processes:
+            self.thumbnail_processes.remove(process)
+        process.deleteLater()
+        if generation == self.thumbnail_generation:
+            self._start_thumbnail_jobs()
+
+    def _cancel_thumbnails(self) -> None:
+        self.thumbnail_queue.clear()
+        for process in tuple(self.thumbnail_processes):
+            if process.state() != QProcess.NotRunning:
+                process.kill()
+                process.waitForFinished(250)
+            process.deleteLater()
+        self.thumbnail_processes.clear()
+
+    def _set_thumbnail(
+        self, path: Path, image_data: bytes, generation: int
+    ) -> None:
+        if generation != self.thumbnail_generation:
+            return
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(image_data):
+            return
+        item = self.items_by_path.get(path)
+        if item is not None:
+            item.setIcon(QIcon(pixmap))
+
+    def _activate_item(self, index: QModelIndex) -> None:
+        if bool(index.data(self.DIRECTORY_ROLE)):
+            self._navigate(Path(index.data(self.PATH_ROLE)))
+            return
+        self._accept_selected_files()
+
+    def _selection_changed(self, *_args: Any) -> None:
+        selected = self.selected_paths()
+        self.open_button.setEnabled(bool(selected))
+        if not selected:
+            self.selection_count.setText(
+                "Choose a folder"
+                if self.directory_only
+                else ("Select one or more files" if self.multiple else "Select a file")
+            )
+        elif len(selected) == 1:
+            self.selection_count.setText(selected[0].name)
+        else:
+            self.selection_count.setText(f"{len(selected)} files selected")
+
+    def _accept_selected_files(self) -> None:
+        if self.selected_paths():
+            self.accept()
+
+    def selected_paths(self) -> tuple[Path, ...]:
+        if self.directory_only:
+            return (self.current_directory,)
+        rows = sorted(
+            {
+                index.row()
+                for index in self.file_view.selectionModel().selectedRows()
+                if not bool(index.data(self.DIRECTORY_ROLE))
+            }
+        )
+        return tuple(
+            Path(self.file_model.item(row).data(self.PATH_ROLE)) for row in rows
+        )
+
+    def _go_back(self) -> None:
+        if self.history_index > 0:
+            self.history_index -= 1
+            self._navigate(self.history[self.history_index])
+
+    def _go_forward(self) -> None:
+        if self.history_index + 1 < len(self.history):
+            self.history_index += 1
+            self._navigate(self.history[self.history_index])
+
+    def _go_up(self) -> None:
+        self._navigate(self.current_directory.parent)
+
+    def accept(self) -> None:
+        self._accepted_paths = self.selected_paths()
+        if self._accepted_paths:
+            super().accept()
+
+    def accepted_paths(self) -> tuple[Path, ...]:
+        return tuple(getattr(self, "_accepted_paths", ()))
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._cancel_thumbnails()
+        super().closeEvent(event)
 
 
 class ReelSubsApp(QMainWindow):
@@ -894,21 +1390,40 @@ class ReelSubsApp(QMainWindow):
             )
 
     def _choose_media_files(self) -> tuple[str, ...]:
-
-        extensions = " ".join(f"*{suffix}" for suffix in sorted(reelsubs_core.MEDIA_EXTENSIONS))
-        dialog = QFileDialog(
-            self,
-            "Add media files",
-            str(Path.home()),
-            f"Media files ({extensions});;All files (*)",
+        initial_directory = Path.home()
+        if self.video_paths:
+            initial_directory = self.video_paths[-1].parent
+        return tuple(
+            str(path)
+            for path in self._choose_paths(
+                "Add media files",
+                initial_directory,
+                allowed_suffixes=frozenset(reelsubs_core.MEDIA_EXTENSIONS),
+                multiple=True,
+            )
         )
-        dialog.setAcceptMode(QFileDialog.AcceptOpen)
-        dialog.setFileMode(QFileDialog.ExistingFiles)
-        for view in dialog.findChildren(QAbstractItemView):
-            view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+
+    def _choose_paths(
+        self,
+        title: str,
+        initial_directory: Path,
+        *,
+        allowed_suffixes: frozenset[str] | None = None,
+        multiple: bool = False,
+        directory_only: bool = False,
+    ) -> tuple[Path, ...]:
+        dialog = ReelSubsFileChooserDialog(
+            self,
+            self.colors,
+            initial_directory,
+            title=title,
+            allowed_suffixes=allowed_suffixes,
+            multiple=multiple,
+            directory_only=directory_only,
+        )
         if dialog.exec() != QDialog.Accepted:
             return ()
-        return tuple(dialog.selectedFiles())
+        return dialog.accepted_paths()
 
     def _remove_selected(self) -> None:
         selected = self.media_list.curselection()
@@ -921,18 +1436,22 @@ class ReelSubsApp(QMainWindow):
         self.media_list.delete(0, "end")
 
     def _choose_output(self) -> None:
-        selected = QFileDialog.getExistingDirectory(
-            self, "Choose a folder for the generated SRT files", str(Path.home())
+        selected = self._choose_paths(
+            "Choose a folder for the generated SRT files",
+            Path.home(),
+            directory_only=True,
         )
         if selected:
-            self.output_directory = selected
+            self.output_directory = str(selected[0])
 
     def _choose_folder(self) -> None:
-        selected = QFileDialog.getExistingDirectory(
-            self, "Choose a folder of MP4 files", str(Path.home())
+        selected = self._choose_paths(
+            "Choose a folder of media files",
+            Path.home(),
+            directory_only=True,
         )
         if selected:
-            self.process_folder(Path(selected))
+            self.process_folder(selected[0])
 
     def _refresh_reference_library_count(self) -> None:
 
@@ -944,27 +1463,24 @@ class ReelSubsApp(QMainWindow):
 
     def _import_reference_entry(self) -> None:
 
-        source, _ = QFileDialog.getOpenFileName(
-            self,
+        source = self._choose_paths(
             "Choose the verified source-language SRT",
-            str(Path.home()),
-            "SRT subtitles (*.srt)",
+            Path.home(),
+            allowed_suffixes=frozenset({".srt"}),
         )
         if not source:
             return
-        english, _ = QFileDialog.getOpenFileName(
-            self,
+        english = self._choose_paths(
             "Choose the matching verified English SRT",
-            str(Path.home()),
-            "SRT subtitles (*.srt)",
+            source[0].parent,
+            allowed_suffixes=frozenset({".srt"}),
         )
         if not english:
             return
-        audio, _ = QFileDialog.getOpenFileName(
-            self,
+        audio = self._choose_paths(
             "Choose the matching WAV used for the subtitles",
-            str(Path.home()),
-            "WAV audio (*.wav)",
+            english[0].parent,
+            allowed_suffixes=frozenset({".wav"}),
         )
         if not audio:
             return
@@ -978,7 +1494,7 @@ class ReelSubsApp(QMainWindow):
             return
         try:
             destination = reelsubs_core.import_reference_entry(
-                Path(source), Path(english), Path(audio), label
+                source[0], english[0], audio[0], label
             )
         except (OSError, UnicodeError, ValueError) as error:
             QMessageBox.critical(self, "Could not import reference", str(error))
