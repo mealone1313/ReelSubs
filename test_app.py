@@ -1535,6 +1535,48 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(len(view.selectionModel().selectedRows()), 2)
             self.assertFalse(dialog._marquee.isVisible())
 
+    def test_media_file_marquee_scrolls_while_selecting_past_visible_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index in range(100):
+                (root / f"clip-{index:03}.mp4").touch()
+            QSettings("ReelSubs", "ReelSubs").setValue(
+                MediaFileDialog.THUMBNAIL_SETTING, 0
+            )
+            dialog = MediaFileDialog(
+                "Add files", directory, "Media files (*.mp4)"
+            )
+            self.addCleanup(dialog.close)
+            dialog.resize(520, 390)
+            dialog.show()
+            QTest.qWait(300)
+
+            view = dialog.file_view
+            viewport = view.viewport()
+            vertical = view.verticalScrollBar()
+            self.assertEqual(vertical.value(), 0)
+            start = QPoint(4, 4)
+            end = QPoint(
+                min(100, viewport.width() - 1),
+                viewport.height() - 2,
+            )
+
+            QTest.mousePress(viewport, Qt.LeftButton, pos=start)
+            QTest.mouseMove(viewport, end, delay=20)
+            self.qt_app.processEvents()
+            selected_before_scroll = len(view.selectionModel().selectedRows())
+
+            for _ in range(50):
+                dialog._autoscroll_marquee()
+                self.qt_app.processEvents()
+
+            selected_after_scroll = len(view.selectionModel().selectedRows())
+            self.assertGreater(vertical.value(), 0)
+            self.assertGreater(selected_after_scroll, selected_before_scroll)
+            QTest.mouseRelease(viewport, Qt.LeftButton, pos=end)
+            self.assertFalse(dialog._marquee_timer.isActive())
+            self.assertFalse(dialog._marquee.isVisible())
+
     def test_dropped_media_files_are_added_without_duplicates(self):
         with TemporaryDirectory() as directory:
             first = Path(directory) / "first clip.mp4"

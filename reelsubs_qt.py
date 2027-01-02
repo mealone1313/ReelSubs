@@ -18,6 +18,7 @@ from PySide6.QtCore import (  # pyright: ignore[reportMissingImports]
     QEvent,
     QItemSelectionModel,
     QMimeData,
+    QPoint,
     QRect,
     QSettings,
     QSize,
@@ -87,6 +88,9 @@ class MediaFileDialog(QFileDialog):
     THUMBNAIL_SIZES = (48, 64, 96, 128, 160)
     THUMBNAIL_LABELS = ("Smallest", "Small", "Medium", "Large", "Largest")
     THUMBNAIL_SETTING = "file-picker/thumbnail-size-index"
+    MARQUEE_EDGE = 36
+    MARQUEE_SCROLL_INTERVAL_MS = 35
+    MARQUEE_MAX_SCROLL_STEP = 18
 
     def __init__(
         self,
@@ -115,6 +119,11 @@ class MediaFileDialog(QFileDialog):
         self._marquee_initial_selection = []
         self._marquee_additive = False
         self._marquee = None
+        self._marquee_cursor = None
+        self._marquee_start_scroll = (0, 0)
+        self._marquee_timer = QTimer(self)
+        self._marquee_timer.setInterval(self.MARQUEE_SCROLL_INTERVAL_MS)
+        self._marquee_timer.timeout.connect(self._autoscroll_marquee)
         if self.file_view is not None:
             self._configure_file_view()
             viewport = self.file_view.viewport()
@@ -365,19 +374,22 @@ class MediaFileDialog(QFileDialog):
                 and not self.file_view.indexAt(mouse_event.position().toPoint()).isValid()
             ):
                 self._marquee_start = mouse_event.position().toPoint()
+                self._marquee_cursor = self._marquee_start
+                self._marquee_start_scroll = self._scroll_position()
                 self._marquee_initial_selection = list(
                     self.file_view.selectionModel().selectedIndexes()
                 )
                 self._marquee_additive = bool(
                     mouse_event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)
                 )
+                self._marquee_timer.start()
             return super().eventFilter(watched, event)
 
         if event_type == QEvent.MouseMove and self._marquee_start is not None:
             mouse_event = event
             assert isinstance(mouse_event, QMouseEvent)
-            end = mouse_event.position().toPoint()
-            rectangle = QRect(self._marquee_start, end).normalized()
+            self._marquee_cursor = mouse_event.position().toPoint()
+            rectangle = self._marquee_rectangle()
             assert self._marquee is not None
             self._marquee.setGeometry(rectangle)
             self._marquee.show()
@@ -389,18 +401,95 @@ class MediaFileDialog(QFileDialog):
             assert isinstance(mouse_event, QMouseEvent)
             if mouse_event.button() == Qt.LeftButton:
                 self._select_rectangle(
-                    QRect(
-                        self._marquee_start,
-                        mouse_event.position().toPoint(),
-                    ).normalized()
+                    self._marquee_rectangle(mouse_event.position().toPoint())
                 )
+                self._marquee_timer.stop()
                 self._marquee_start = None
+                self._marquee_cursor = None
                 self._marquee_initial_selection = []
                 assert self._marquee is not None
                 self._marquee.hide()
                 return True
 
         return super().eventFilter(watched, event)
+
+    def _scroll_position(self) -> tuple[int, int]:
+        assert self.file_view is not None
+        return (
+            self.file_view.horizontalScrollBar().value(),
+            self.file_view.verticalScrollBar().value(),
+        )
+
+    def _marquee_rectangle(self, cursor: QPoint | None = None) -> QRect:
+        assert self._marquee_start is not None
+        if cursor is None:
+            cursor = self._marquee_cursor
+        assert cursor is not None
+        current_x, current_y = self._scroll_position()
+        start_x, start_y = self._marquee_start_scroll
+        start = self._marquee_start + QPoint(
+            start_x - current_x,
+            start_y - current_y,
+        )
+        return QRect(start, cursor).normalized()
+
+    @staticmethod
+    def _marquee_scroll_step(position: int, extent: int) -> int:
+        edge = MediaFileDialog.MARQUEE_EDGE
+        if position < edge:
+            distance = max(0, position)
+            return -max(
+                1,
+                round(
+                    3
+                    + (edge - distance)
+                    / edge
+                    * (MediaFileDialog.MARQUEE_MAX_SCROLL_STEP - 3)
+                ),
+            )
+        if position > extent - edge:
+            distance = min(edge, extent - position)
+            return max(
+                1,
+                round(
+                    3
+                    + (edge - distance)
+                    / edge
+                    * (MediaFileDialog.MARQUEE_MAX_SCROLL_STEP - 3)
+                ),
+            )
+        return 0
+
+    def _autoscroll_marquee(self) -> None:
+        if (
+            self.file_view is None
+            or self._marquee_start is None
+            or self._marquee_cursor is None
+        ):
+            self._marquee_timer.stop()
+            return
+
+        viewport = self.file_view.viewport()
+        horizontal = self.file_view.horizontalScrollBar()
+        vertical = self.file_view.verticalScrollBar()
+        horizontal_step = self._marquee_scroll_step(
+            self._marquee_cursor.x(), viewport.width()
+        )
+        vertical_step = self._marquee_scroll_step(
+            self._marquee_cursor.y(), viewport.height()
+        )
+        previous = self._scroll_position()
+        if horizontal_step:
+            horizontal.setValue(horizontal.value() + horizontal_step)
+        if vertical_step:
+            vertical.setValue(vertical.value() + vertical_step)
+
+        if previous != self._scroll_position():
+            rectangle = self._marquee_rectangle()
+            assert self._marquee is not None
+            self._marquee.setGeometry(rectangle)
+            self._marquee.show()
+            self._select_rectangle(rectangle)
 
     def _select_rectangle(self, rectangle: QRect) -> None:
         assert self.file_view is not None
