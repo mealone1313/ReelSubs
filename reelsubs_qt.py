@@ -516,6 +516,18 @@ class ReelSubsApp(QMainWindow):
                 selection-background-color: {colors["selection"]};
                 selection-color: {colors["text"]};
             }}
+            QListView#listView {{
+                background: {colors["field"]};
+                color: {colors["text"]};
+                border: 1px solid {colors["border"]};
+                outline: 0;
+                selection-background-color: {colors["selection"]};
+                selection-color: {colors["text"]};
+            }}
+            QListView#listView::item:selected {{
+                background: {colors["selection"]};
+                color: {colors["text"]};
+            }}
             QComboBox::drop-down {{
                 border: 0;
             }}

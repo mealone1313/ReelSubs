@@ -1359,6 +1359,11 @@ class InterfaceTests(unittest.TestCase):
         self.assertIn("font-size: 19pt;", stylesheet)
         self.assertIn("font-size: 22pt;", stylesheet)
         self.assertIn("font-size: 11pt;", stylesheet)
+        self.assertIn("QListView#listView", stylesheet)
+        self.assertIn(
+            "background: #0D0F12;\n                color: #F5F7FA;",
+            stylesheet,
+        )
         content = self.app.content_scroll.widget()
         position = content.mapTo(self.app, QPoint(2, 2))
         self.assertEqual(self.app.grab().toImage().pixelColor(position).name(), "#0d0f12")

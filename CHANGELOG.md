@@ -22,6 +22,8 @@ ReelSubs follows semantic versioning for user-facing releases. Tags use the
 
 ### Fixed
 
+- Media picker filenames remain readable with both desktop themes by explicitly
+  matching file-grid text to its dark background.
 - Desktop release tag validation now exits correctly for both matching and
   mismatching tags.
 - AppImage CPU Torch and Torchaudio dependency versions are aligned.
