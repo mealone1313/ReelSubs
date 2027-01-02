@@ -1577,6 +1577,47 @@ class InterfaceTests(unittest.TestCase):
             self.assertFalse(dialog._marquee_timer.isActive())
             self.assertFalse(dialog._marquee.isVisible())
 
+    def test_media_file_marquee_works_from_rows_in_detail_mode(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index in range(100):
+                (root / f"clip-{index:03}.mp4").touch()
+            dialog = MediaFileDialog(
+                "Add files", directory, "Media files (*.mp4)"
+            )
+            self.addCleanup(dialog.close)
+            dialog.resize(520, 390)
+            dialog.show()
+            QTest.qWait(300)
+
+            detail_button = dialog.findChild(QToolButton, "detailModeButton")
+            detail_button.click()
+            self.qt_app.processEvents()
+            view = dialog.findChild(QTreeView, "treeView")
+            viewport = view.viewport()
+            model = view.model()
+            first = model.index(0, 0, view.rootIndex())
+            start = view.visualRect(first).center()
+            end = QPoint(viewport.width() // 2, viewport.height() - 2)
+
+            QTest.mousePress(viewport, Qt.LeftButton, pos=start)
+            QTest.mouseMove(viewport, end, delay=20)
+            self.qt_app.processEvents()
+            selected_before_scroll = len(view.selectionModel().selectedRows())
+
+            for _ in range(30):
+                dialog._autoscroll_marquee()
+                self.qt_app.processEvents()
+
+            self.assertGreater(view.verticalScrollBar().value(), 0)
+            self.assertGreater(
+                len(view.selectionModel().selectedRows()),
+                selected_before_scroll,
+            )
+            QTest.mouseRelease(viewport, Qt.LeftButton, pos=end)
+            self.assertIsNone(dialog._marquee_view)
+            self.assertFalse(dialog._marquee_timer.isActive())
+
     def test_dropped_media_files_are_added_without_duplicates(self):
         with TemporaryDirectory() as directory:
             first = Path(directory) / "first clip.mp4"

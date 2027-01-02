@@ -26,7 +26,9 @@ ReelSubs follows semantic versioning for user-facing releases. Tags use the
   dropdowns, headers, and filename fields, now keeps readable foreground and
   background colors in both desktop themes.
 - Drag-selection automatically scrolls near every viewport edge so one
-  selection can include files beyond the currently visible rows.
+  selection can include files beyond the currently visible rows. The same
+  behavior works in icon and detail modes, including drags that begin on a
+  file row.
 - Desktop release tag validation now exits correctly for both matching and
   mismatching tags.
 - AppImage CPU Torch and Torchaudio dependency versions are aligned.

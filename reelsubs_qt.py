@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QRubberBand,
+    QTreeView,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -115,6 +116,8 @@ class MediaFileDialog(QFileDialog):
             ),
             None,
         )
+        self._marquee_view = None
+        self._marquee_press = None
         self._marquee_start = None
         self._marquee_initial_selection = []
         self._marquee_additive = False
@@ -124,11 +127,14 @@ class MediaFileDialog(QFileDialog):
         self._marquee_timer = QTimer(self)
         self._marquee_timer.setInterval(self.MARQUEE_SCROLL_INTERVAL_MS)
         self._marquee_timer.timeout.connect(self._autoscroll_marquee)
-        if self.file_view is not None:
-            self._configure_file_view()
-            viewport = self.file_view.viewport()
+        for view in self._media_views():
+            self._configure_file_view(view)
+            viewport = view.viewport()
             viewport.installEventFilter(self)
-            self._marquee = QRubberBand(QRubberBand.Rectangle, viewport)
+        if self.file_view is not None:
+            self._marquee = QRubberBand(
+                QRubberBand.Rectangle, self.file_view.viewport()
+            )
 
         toolbar = QWidget()
         toolbar.setObjectName("thumbnailToolbar")
@@ -345,50 +351,72 @@ class MediaFileDialog(QFileDialog):
             """
         )
 
-    def _configure_file_view(self) -> None:
-        assert self.file_view is not None
-        self.file_view.setViewMode(QListView.IconMode)
-        self.file_view.setFlow(QListView.LeftToRight)
-        self.file_view.setWrapping(True)
-        self.file_view.setResizeMode(QListView.Adjust)
-        self.file_view.setMovement(QListView.Static)
-        self.file_view.setWordWrap(True)
-        self.file_view.setTextElideMode(Qt.ElideMiddle)
-        self.file_view.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.file_view.setSelectionBehavior(QAbstractItemView.SelectItems)
-        self.file_view.setDragEnabled(False)
-        self.file_view.setDragDropMode(QAbstractItemView.NoDragDrop)
-        self.file_view.setSelectionRectVisible(True)
-        self.file_view.setSpacing(8)
+    def _media_views(self) -> list[QListView | QTreeView]:
+        views = [
+            *self.findChildren(QListView),
+            *self.findChildren(QTreeView),
+        ]
+        return [
+            view for view in views if view.objectName() in ("listView", "treeView")
+        ]
+
+    def _configure_file_view(self, view: QListView | QTreeView) -> None:
+        if isinstance(view, QListView):
+            view.setViewMode(QListView.IconMode)
+            view.setFlow(QListView.LeftToRight)
+            view.setWrapping(True)
+            view.setResizeMode(QListView.Adjust)
+            view.setMovement(QListView.Static)
+            view.setWordWrap(True)
+            view.setTextElideMode(Qt.ElideMiddle)
+            view.setSelectionBehavior(QAbstractItemView.SelectItems)
+            view.setSpacing(8)
+            view.setSelectionRectVisible(True)
+        else:
+            view.setSelectionBehavior(QAbstractItemView.SelectRows)
+        view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        view.setDragEnabled(False)
+        view.setDragDropMode(QAbstractItemView.NoDragDrop)
+
+    def _view_for_viewport(self, viewport: QWidget) -> QListView | QTreeView | None:
+        return next(
+            (view for view in self._media_views() if view.viewport() is viewport),
+            None,
+        )
 
     def eventFilter(self, watched: Any, event: QEvent) -> bool:
-        if self.file_view is None or watched is not self.file_view.viewport():
+        view = self._view_for_viewport(watched)
+        if view is None:
             return super().eventFilter(watched, event)
 
         event_type = event.type()
         if event_type == QEvent.MouseButtonPress:
             mouse_event = event
             assert isinstance(mouse_event, QMouseEvent)
-            if (
-                mouse_event.button() == Qt.LeftButton
-                and not self.file_view.indexAt(mouse_event.position().toPoint()).isValid()
-            ):
-                self._marquee_start = mouse_event.position().toPoint()
-                self._marquee_cursor = self._marquee_start
+            if mouse_event.button() == Qt.LeftButton:
+                self._marquee_view = view
+                self._marquee_press = mouse_event.position().toPoint()
+                self._marquee_cursor = self._marquee_press
                 self._marquee_start_scroll = self._scroll_position()
                 self._marquee_initial_selection = list(
-                    self.file_view.selectionModel().selectedIndexes()
+                    view.selectionModel().selectedIndexes()
                 )
                 self._marquee_additive = bool(
                     mouse_event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)
                 )
-                self._marquee_timer.start()
+                if not view.indexAt(self._marquee_press).isValid():
+                    self._begin_marquee()
             return super().eventFilter(watched, event)
 
-        if event_type == QEvent.MouseMove and self._marquee_start is not None:
+        if event_type == QEvent.MouseMove and self._marquee_view is not None:
             mouse_event = event
             assert isinstance(mouse_event, QMouseEvent)
             self._marquee_cursor = mouse_event.position().toPoint()
+            if self._marquee_start is None:
+                assert self._marquee_press is not None
+                if (self._marquee_cursor - self._marquee_press).manhattanLength() < 5:
+                    return super().eventFilter(watched, event)
+                self._begin_marquee()
             rectangle = self._marquee_rectangle()
             assert self._marquee is not None
             self._marquee.setGeometry(rectangle)
@@ -396,28 +424,52 @@ class MediaFileDialog(QFileDialog):
             self._select_rectangle(rectangle)
             return True
 
-        if event_type == QEvent.MouseButtonRelease and self._marquee_start is not None:
+        if (
+            event_type == QEvent.MouseButtonRelease
+            and self._marquee_view is not None
+        ):
             mouse_event = event
             assert isinstance(mouse_event, QMouseEvent)
-            if mouse_event.button() == Qt.LeftButton:
+            if (
+                mouse_event.button() == Qt.LeftButton
+                and self._marquee_start is not None
+            ):
                 self._select_rectangle(
                     self._marquee_rectangle(mouse_event.position().toPoint())
                 )
                 self._marquee_timer.stop()
+                self._marquee_view = None
+                self._marquee_press = None
                 self._marquee_start = None
                 self._marquee_cursor = None
                 self._marquee_initial_selection = []
                 assert self._marquee is not None
                 self._marquee.hide()
                 return True
+            self._marquee_timer.stop()
+            self._marquee_view = None
+            self._marquee_press = None
+            self._marquee_start = None
+            self._marquee_cursor = None
+            self._marquee_initial_selection = []
 
         return super().eventFilter(watched, event)
 
+    def _begin_marquee(self) -> None:
+        assert self._marquee_view is not None
+        assert self._marquee_press is not None
+        self._marquee_start = self._marquee_press
+        self._marquee_timer.start()
+        if self._marquee is not None:
+            self._marquee.setParent(self._marquee_view.viewport())
+            self._marquee.hide()
+
     def _scroll_position(self) -> tuple[int, int]:
-        assert self.file_view is not None
+        view = self._marquee_view or self.file_view
+        assert view is not None
         return (
-            self.file_view.horizontalScrollBar().value(),
-            self.file_view.verticalScrollBar().value(),
+            view.horizontalScrollBar().value(),
+            view.verticalScrollBar().value(),
         )
 
     def _marquee_rectangle(self, cursor: QPoint | None = None) -> QRect:
@@ -463,15 +515,17 @@ class MediaFileDialog(QFileDialog):
     def _autoscroll_marquee(self) -> None:
         if (
             self.file_view is None
+            or self._marquee_view is None
             or self._marquee_start is None
             or self._marquee_cursor is None
         ):
             self._marquee_timer.stop()
             return
 
-        viewport = self.file_view.viewport()
-        horizontal = self.file_view.horizontalScrollBar()
-        vertical = self.file_view.verticalScrollBar()
+        view = self._marquee_view
+        viewport = view.viewport()
+        horizontal = view.horizontalScrollBar()
+        vertical = view.verticalScrollBar()
         horizontal_step = self._marquee_scroll_step(
             self._marquee_cursor.x(), viewport.width()
         )
@@ -492,19 +546,20 @@ class MediaFileDialog(QFileDialog):
             self._select_rectangle(rectangle)
 
     def _select_rectangle(self, rectangle: QRect) -> None:
-        assert self.file_view is not None
-        selection_model = self.file_view.selectionModel()
+        view = self._marquee_view or self.file_view
+        assert view is not None
+        selection_model = view.selectionModel()
         selection_model.clearSelection()
         flags = QItemSelectionModel.Select | QItemSelectionModel.Rows
         if self._marquee_additive:
             for index in self._marquee_initial_selection:
                 selection_model.select(index, flags)
 
-        model = self.file_view.model()
-        root_index = self.file_view.rootIndex()
+        model = view.model()
+        root_index = view.rootIndex()
         for row in range(model.rowCount(root_index)):
             index = model.index(row, 0, root_index)
-            if self.file_view.visualRect(index).intersects(rectangle):
+            if view.visualRect(index).intersects(rectangle):
                 selection_model.select(index, flags)
 
     def _set_thumbnail_size(self, index: int) -> None:
