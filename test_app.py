@@ -20,7 +20,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import reelsubs_core
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QLabel,
+    QMessageBox,
+)
 
 from reelsubs_core import (
     __version__,
@@ -1289,6 +1296,35 @@ class InterfaceTests(unittest.TestCase):
                 for index in range(self.app.mode_combo.count())
             ),
             ("full", "english", "source"),
+        )
+
+    def test_media_chooser_accepts_multiple_ctrl_click_selections(self):
+        shown_dialogs = []
+
+        def accept_dialog(dialog):
+            shown_dialogs.append(dialog)
+            return QDialog.Accepted
+
+        with (
+            patch.object(QFileDialog, "exec", accept_dialog),
+            patch.object(
+                QFileDialog,
+                "selectedFiles",
+                return_value=("/media/one.mp4", "/media/two.mp4"),
+            ),
+        ):
+            selected = self.app._choose_media_files()
+
+        self.assertEqual(selected, ("/media/one.mp4", "/media/two.mp4"))
+        self.assertEqual(len(shown_dialogs), 1)
+        dialog = shown_dialogs[0]
+        self.assertEqual(dialog.fileMode(), QFileDialog.ExistingFiles)
+        self.assertTrue(dialog.findChildren(QAbstractItemView))
+        self.assertTrue(
+            all(
+                view.selectionMode() == QAbstractItemView.ExtendedSelection
+                for view in dialog.findChildren(QAbstractItemView)
+            )
         )
 
     def test_subtitle_settings_are_grouped_and_combo_options_are_themed(self):

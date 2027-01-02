@@ -891,13 +891,19 @@ class ReelSubsApp(QMainWindow):
     def _choose_media_files(self) -> tuple[str, ...]:
 
         extensions = " ".join(f"*{suffix}" for suffix in sorted(reelsubs_core.MEDIA_EXTENSIONS))
-        selected, _ = QFileDialog.getOpenFileNames(
+        dialog = QFileDialog(
             self,
             "Add media files",
             str(Path.home()),
             f"Media files ({extensions});;All files (*)",
         )
-        return tuple(selected)
+        dialog.setAcceptMode(QFileDialog.AcceptOpen)
+        dialog.setFileMode(QFileDialog.ExistingFiles)
+        for view in dialog.findChildren(QAbstractItemView):
+            view.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        if dialog.exec() != QDialog.Accepted:
+            return ()
+        return tuple(dialog.selectedFiles())
 
     def _remove_selected(self) -> None:
         selected = self.media_list.curselection()
